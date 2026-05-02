@@ -24,7 +24,9 @@ local function ensure_runtime(runtime_state)
   runtime_state.inserters = runtime_state.inserters or {}
   runtime_state.manual_insertions = runtime_state.manual_insertions or {}
   runtime_state.market_tags = runtime_state.market_tags or {}
+  runtime_state.delivery_notification_cooldowns = runtime_state.delivery_notification_cooldowns or {}
   runtime_state.player_ui = runtime_state.player_ui or {}
+  runtime_state.charts = runtime_state.charts or {}
   runtime_state.economy_snapshot = runtime_state.economy_snapshot or empty_economy_snapshot()
   runtime_state.economy_snapshots = runtime_state.economy_snapshots or {}
   return runtime_state
@@ -34,8 +36,17 @@ local function is_reserved_force(force_name)
   return force_name == "enemy" or force_name == "neutral"
 end
 
+local function is_default_player_force(force_name)
+  return force_name == "player"
+end
+
 local function force_wallet_id(force_name)
-  if not force_name or force_name == "" or is_reserved_force(force_name) then
+  if
+    not force_name or
+    force_name == "" or
+    is_reserved_force(force_name) or
+    is_default_player_force(force_name)
+  then
     return nil
   end
   return FORCE_WALLET_PREFIX .. force_name
@@ -227,13 +238,31 @@ function state.force_wallet_rows(force_name, limit)
     return rows
   end
 
+  local seen_wallet_ids = {}
+
+  local function append_wallet_row(wallet_id)
+    if wallet_id == nil or seen_wallet_ids[wallet_id] then
+      return
+    end
+    seen_wallet_ids[wallet_id] = true
+    rows[#rows + 1] = {
+      account_id = wallet_id,
+      balance = ledger.get_balance(state.root().ledger, wallet_id),
+    }
+  end
+
   for _, force in pairs(game.forces) do
     if not is_reserved_force(force.name) and (not force_name or force.name == force_name) then
       local wallet_id = state.ensure_force_wallet(force.name)
-      rows[#rows + 1] = {
-        account_id = wallet_id,
-        balance = ledger.get_balance(state.root().ledger, wallet_id),
-      }
+      if wallet_id ~= nil then
+        append_wallet_row(wallet_id)
+      else
+        for _, player in pairs(game.players) do
+          if player.valid and player.force and player.force.valid and player.force.name == force.name then
+            append_wallet_row(state.wallet_id_for_player(player.index))
+          end
+        end
+      end
     end
   end
 

@@ -1,4 +1,5 @@
 local commands_runtime = require("trade_mode.runtime.commands")
+local charts_runtime = require("trade_mode.runtime.charts")
 local constants = require("trade_mode.runtime.constants")
 local contracts = require("trade_mode.core.contracts")
 local economy = require("trade_mode.runtime.economy")
@@ -118,6 +119,7 @@ end
 local function handle_force_created(event)
   if event.force and event.force.valid then
     runtime_state.ensure_force_wallet(event.force.name)
+    charts_runtime.hide_surface_for_force(event.force)
   end
 end
 
@@ -147,6 +149,23 @@ end
 
 local function handle_gui_closed(event)
   local player = game.players[event.player_index]
+  local main = player and player.valid and player.gui.screen[constants.gui.screen_root] or nil
+  if event.gui_type == defines.gui_type.custom and main and main.valid then
+    if event.element and event.element.valid then
+      local cursor = event.element
+      while cursor and cursor.valid do
+        if cursor == main then
+          gui.close_main(player)
+          return
+        end
+        cursor = cursor.parent
+      end
+    end
+    if not event.element and player.opened == nil then
+      gui.close_main(player)
+      return
+    end
+  end
   gui.hide_trade_box_panel(player)
   trade.note_trade_box_context(player.index, nil)
   gui.refresh_context_panels(player)
@@ -493,6 +512,7 @@ function app.register()
 
   script.on_init(function()
     runtime_state.root()
+    charts_runtime.initialize()
     initialize_force_wallets()
     initialize_players()
     scan_existing_trade_boxes()
@@ -502,6 +522,7 @@ function app.register()
 
   script.on_configuration_changed(function()
     runtime_state.root()
+    charts_runtime.initialize()
     initialize_force_wallets()
     initialize_players()
     scan_existing_trade_boxes()

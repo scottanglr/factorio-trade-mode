@@ -657,6 +657,43 @@ local function run_team_wallet_cross_force_trade_case()
   )
 end
 
+local function run_player_force_individual_wallet_case()
+  remote_call("test_set_player_force", 40, "player")
+  remote_call("test_set_player_force", 41, "player")
+
+  local before = snapshot()
+  local first_before = before.balances["40"] or 0
+  local second_before = before.balances["41"] or 0
+
+  remote_call("credit_player", 40, 75)
+
+  local after = snapshot()
+  local first_after = after.balances["40"] or 0
+  local second_after = after.balances["41"] or 0
+  local first_delta = first_after - first_before
+  local second_delta = second_after - second_before
+
+  add_result(
+    "Scenario L: Teams-off wallets stay per-player on the default force",
+    first_delta == 75 and second_delta == 0,
+    "Crediting player 40 updates only player 40's balance while player 41 remains unchanged on the default force.",
+    {
+      "Track synthetic players 40 and 41 on the default player force.",
+      "Credit player 40 with 75 gold.",
+      "Verify player 40 balance increases by 75 and player 41 stays unchanged.",
+    },
+    {
+      first_before = first_before,
+      first_after = first_after,
+      second_before = second_before,
+      second_after = second_after,
+      first_delta = first_delta,
+      second_delta = second_delta,
+      wallet_balances = after.wallet_balances,
+    }
+  )
+end
+
 local function setup_price_lock_and_floor_case()
   clear_area({{68, -4}, {78, 4}})
 
@@ -857,6 +894,7 @@ script.on_event(defines.events.on_tick, function(event)
     run_ubi_scaling_case()
     run_script_destroy_cleanup_case()
     run_team_wallet_cross_force_trade_case()
+    run_player_force_individual_wallet_case()
   end
 
   check_automated_trade_case()

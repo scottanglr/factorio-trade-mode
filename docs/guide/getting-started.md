@@ -30,6 +30,7 @@ Once saved, the box becomes a live buyer for that item.
 
 You can open the main window through either of these entry points:
 
+- The `Economy` button in the bottom-left HUD panel (next to character controls).
 - The `Trade Market` shortcut in the shortcut bar.
 - The `Toggle Trade Market` control, if you prefer using a hotkey.
 
@@ -38,7 +39,6 @@ The main window contains:
 - `Market` for browsing buy orders.
 - `Contracts` for player jobs.
 - `Economy` for money flow and UBI.
-- `Admin` for diagnostics if you are an admin.
 
 ## 5. Fund Your Spending
 

@@ -93,7 +93,7 @@ function economy.tick_second(second)
   runtime.economy_snapshot.recent_raw_ore_per_minute = total_recent_raw_ore_per_minute
   runtime.economy_snapshot.breakdown_per_minute = total_breakdown_per_minute
 
-  metrics.prune(root.metrics, second, 60)
+  metrics.prune(root.metrics, second, constants.metrics.retention_seconds)
   metrics.set_snapshot_counts(
     root.metrics,
     orders.count_active(root.orders),

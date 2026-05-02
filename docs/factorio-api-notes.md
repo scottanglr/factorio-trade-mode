@@ -56,7 +56,10 @@ Factorio does not expose a single pre-insert chest event that gives both exact q
 - `on_gui_click`, `on_gui_closed`, `on_gui_elem_changed`, `on_gui_text_changed`, `on_gui_opened`, and `on_lua_shortcut` come from the runtime events list.
 - `LuaGuiElement::add()` supports the controls used in this mod, including frames, flows, tables, textfields, scroll-panes, tabbed panes, buttons, and choose-element buttons.
 - `ShortcutPrototype` with `action = "lua"` raises `on_lua_shortcut`, which is used to open the global market/contracts/economy window.
+- `LuaControl::opened` is the documented close target for `Esc`/`E`, and is paired with `on_gui_closed` handling for the custom market window lifecycle.
+- `on_gui_closed` provides an optional `element` field for custom GUI closures, so close handlers must tolerate missing elements.
 - `LuaPlayer::opened` and `on_gui_opened` are used to show the trade-box configuration panel when a player interacts with a trade box.
+- `LuaStyle::width` and `LuaStyle::height` set both minimal and maximal size, which is used to keep main window dimensions bounded and predictable.
 - `on_runtime_mod_setting_changed` is the documented hook for reacting immediately when the runtime-global chart-tag setting is toggled.
 
 ### Map tags

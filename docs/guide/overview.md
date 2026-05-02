@@ -19,8 +19,8 @@ Factorio Trade Mode adds a lightweight multiplayer economy on top of normal Fact
 | Trade boxes | Relative panel when you open a trade box | Lets you create, pause, resume, or delete one buy order per box |
 | Market browser | Global `Trade Market` window, `Market` tab | Shows all current non-cancelled buy orders with filtering |
 | Contracts | Global `Trade Market` window, `Contracts` tab | Lets players post jobs with a reward, assign themselves, and get paid |
-| Economy view | Global `Trade Market` window, `Economy` tab | Shows UBI, throughput, balances, earners, and spenders |
-| Admin diagnostics | Global `Trade Market` window, `Admin` tab | Gives admins live reports and reminders about shared settings |
+| Economy view | Global `Trade Market` window, `Economy` tab | Shows UBI, throughput, balances, earners, spenders, and income graphs |
+| Admin diagnostics | Slash commands (`/trade_*`) + Market summary diagnostics | Gives admins live reports and economy snapshots without a dedicated admin tab |
 | Inserter stats | Relative panel when you select an inserter | Shows payout stats and lets suppliers set inserter minimum acceptable price |
 | Chart tags | Map view | Shows active trade boxes as map tags when enabled |
 
@@ -37,6 +37,6 @@ Factorio Trade Mode adds a lightweight multiplayer economy on top of normal Fact
 - Buyers mostly work with `Trade Boxes`, the `Market` tab, and the `Economy` tab.
 - Suppliers mostly interact with active trade boxes and inserter-fed delivery setups.
 - Contract creators and freelancers use the `Contracts` tab.
-- Server hosts and moderators use the `Admin` tab and slash commands.
+- Server hosts and moderators use slash commands and the diagnostics shown in the `Market` tab.
 
 [Back to Guide Contents](README.md)

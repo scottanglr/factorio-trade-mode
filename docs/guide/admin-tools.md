@@ -4,18 +4,14 @@
 
 The mod includes an admin-facing diagnostics layer for checking market health, economy activity, and live gameplay state.
 
-## Admin Tab
+## In-Window Diagnostics
 
-Admins get an extra `Admin` tab inside the main `Trade Market` window.
+There is no dedicated admin tab.
 
-It contains:
+Admin-relevant live diagnostics are split between:
 
-- A reminder that chart tags are force-wide, not per-player.
-- A live `Economy status` report.
-- An `Order snapshot`.
-- A `Contract snapshot`.
-
-This is meant to be the at-a-glance control room for the mod.
+- The `Market` tab summary (last-minute trade, last-minute UBI, ore throughput, and UBI formula variables/sample).
+- The `Economy` tab (income graphs and top earners/spenders for the current force).
 
 ## Slash Commands
 
@@ -35,9 +31,9 @@ These commands require admin privileges:
 - `/trade_orders` shows the current live order snapshot.
 - `/trade_contracts` shows the current contract snapshot.
 
-## When To Use The Tab Versus Commands
+## When To Use GUI Versus Commands
 
-- Use the `Admin` tab when you want a live GUI view while playing.
+- Use the `Market` and `Economy` tabs when you want live visual diagnostics while playing.
 - Use the slash commands when you want a quick text report in chat, logs, or remote administration workflows.
 
 ## What Admins Can Learn Quickly

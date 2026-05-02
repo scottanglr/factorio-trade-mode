@@ -176,6 +176,60 @@ local function settlement_unit_price(source, order)
   return order.unit_price
 end
 
+local function notify_missing_box_for_pending_inserters(tick)
+  local runtime = runtime_state.runtime()
+  local freshness_window_ticks = constants.ticks.second * 2
+  for _, inserter_record in pairs(runtime.inserters) do
+    if inserter_record.pending_box_id ~= nil and inserter_record.pending_item_name ~= nil then
+      local last_seen_tick = inserter_record.last_seen_tick or 0
+      if last_seen_tick >= (tick - freshness_window_ticks) then
+        local box_record = runtime.trade_boxes[inserter_record.pending_box_id]
+        if not box_record or not box_record.entity or not box_record.entity.valid then
+          notifications.notify_inserter_delivery_missing_box(
+            inserter_record,
+            inserter_record.pending_item_name,
+            inserter_record.pending_box_id,
+            tick
+          )
+          entities.clear_inserter_pending(inserter_record)
+        end
+      end
+    end
+  end
+end
+
+local function notify_price_below_minimum_for_pending_inserters(tick)
+  local runtime = runtime_state.runtime()
+  local root = runtime_state.root()
+  local freshness_window_ticks = constants.ticks.second * 2
+  for _, inserter_record in pairs(runtime.inserters) do
+    if inserter_record.pending_box_id ~= nil and inserter_record.pending_item_name ~= nil then
+      local last_seen_tick = inserter_record.last_seen_tick or 0
+      if last_seen_tick >= (tick - freshness_window_ticks) then
+        local box_record = runtime.trade_boxes[inserter_record.pending_box_id]
+        local order = box_record and orders.get_by_box_id(root.orders, box_record.box_id) or nil
+        if order and order.status == "active" and order.item_name == inserter_record.pending_item_name then
+          local min_unit_price = entities.inserter_min_unit_price(inserter_record)
+          if min_unit_price ~= nil then
+            local locked_unit_price = inserter_record.pending_unit_price
+            local settled_unit_price = util.is_positive_integer(locked_unit_price) and locked_unit_price or order.unit_price
+            if settled_unit_price < min_unit_price then
+              notifications.notify_inserter_delivery_price_below_minimum(
+                inserter_record,
+                order.item_name,
+                box_record,
+                settled_unit_price,
+                min_unit_price,
+                tick
+              )
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
 local function reconcile_order_box(box_record, tick)
   if not box_record.entity.valid then
     entities.unregister_trade_box(box_record.box_id)
@@ -223,6 +277,16 @@ local function reconcile_order_box(box_record, tick)
   if source.kind == "inserter" then
     local min_unit_price = entities.inserter_min_unit_price(source.inserter_record)
     if min_unit_price == nil or settled_unit_price < min_unit_price then
+      if min_unit_price ~= nil and settled_unit_price < min_unit_price then
+        notifications.notify_inserter_delivery_price_below_minimum(
+          source.inserter_record,
+          order.item_name,
+          box_record,
+          settled_unit_price,
+          min_unit_price,
+          tick
+        )
+      end
       refund_excess(box_record, source, order.item_name, delta)
       entities.clear_inserter_pending(source.inserter_record)
       box_record.tracked_item_count = inventory.get_item_count(order.item_name)
@@ -245,6 +309,7 @@ local function reconcile_order_box(box_record, tick)
   end
 
   local was_first_fill = not order.first_fill_notified and (order.total_units_traded or 0) <= 0
+  local was_first_fill_for_seller = orders.is_first_fill_for_seller(order, source.player_index)
   local result = orders.settle_insert(
     root.orders,
     root.ledger,
@@ -284,6 +349,10 @@ local function reconcile_order_box(box_record, tick)
     if was_first_fill then
       order.first_fill_notified = true
       notifications.notify_trade_box_first_fill(order, source.player_index, settled_quantity, box_record)
+    end
+    if was_first_fill_for_seller then
+      orders.mark_first_fill_for_seller(order, source.player_index)
+      notifications.notify_trade_box_new_seller(order, source.player_index, settled_quantity, box_record)
     end
     refund_excess(box_record, source, order.item_name, overflow_quantity)
   else
@@ -368,6 +437,8 @@ function trade.reconcile_all_boxes(tick)
   for _, box_record in pairs(runtime.trade_boxes) do
     reconcile_order_box(box_record, tick)
   end
+  notify_missing_box_for_pending_inserters(tick)
+  notify_price_below_minimum_for_pending_inserters(tick)
 end
 
 return trade

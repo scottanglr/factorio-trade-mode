@@ -29,7 +29,7 @@ If you are new to the mod, read these in order:
 
 - A new craftable `Trade Box` building for buy orders.
 - A global market window with `Market`, `Contracts`, and `Economy` tabs.
-- An admin-only `Admin` tab for live diagnostics.
+- Admin slash commands for live diagnostics.
 - Automatic settlement when players or inserters deliver into active trade boxes.
 - A contract board for player-to-player jobs.
 - A shared gold economy funded by recent raw ore throughput.

@@ -8,6 +8,7 @@ The mod keeps its control surface intentionally small. Most interaction happens 
 
 You can open the main market window through:
 
+- The `Economy` button in the bottom-left HUD panel.
 - The `Trade Market` shortcut in the shortcut bar.
 - The `Toggle Trade Market` control, which can be bound as a hotkey in Factorio controls.
 

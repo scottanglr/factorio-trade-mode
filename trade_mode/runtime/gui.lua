@@ -1,16 +1,18 @@
 local constants = require("trade_mode.runtime.constants")
 local contracts = require("trade_mode.core.contracts")
-local commands_runtime = require("trade_mode.runtime.commands")
+local charts_runtime = require("trade_mode.runtime.charts")
 local economy = require("trade_mode.runtime.economy")
 local entities = require("trade_mode.runtime.entities")
 local format = require("trade_mode.runtime.format")
 local inserter_stats = require("trade_mode.core.inserter_stats")
+local ledger = require("trade_mode.core.ledger")
 local metrics = require("trade_mode.core.metrics")
 local graph_series = require("trade_mode.graph.series")
 local notifications = require("trade_mode.runtime.notifications")
 local orders = require("trade_mode.core.orders")
 local pricing = require("trade_mode.core.pricing")
 local runtime_state = require("trade_mode.runtime.state")
+local ubi = require("trade_mode.core.ubi")
 local util = require("trade_mode.core.util")
 local trade = require("trade_mode.runtime.trade")
 local mod_gui = require("__core__.lualib.mod-gui")
@@ -27,11 +29,16 @@ local TRADE_BOX_STORED = "trade_mode_stored_count_label"
 local TRADE_BOX_LAST_TRADE = "trade_mode_last_trade_label"
 local TRADE_BOX_TOTAL = "trade_mode_total_traded_label"
 local INSERTER_CONTENT = "trade_mode_inserter_content"
+local LEGACY_CONTROLLER_ROOT = "trade_mode_controller_root"
 local FEEDBACK_COLORS = {
   error = {r = 1, g = 0.34, b = 0.34},
   success = {r = 0.62, g = 0.95, b = 0.62},
   info = {r = 0.82, g = 0.82, b = 0.82},
 }
+local GRAPH_WINDOW_SECONDS = constants.metrics.graph_window_seconds
+local GRAPH_BUCKET_COUNT = constants.metrics.graph_bucket_count
+local GRAPH_BUCKET_SECONDS = math.max(1, math.floor(GRAPH_WINDOW_SECONDS / GRAPH_BUCKET_COUNT))
+local GRAPH_WINDOW_MINUTES = math.max(1, math.floor(GRAPH_WINDOW_SECONDS / constants.ticks.second))
 
 local function root()
   return runtime_state.root()
@@ -85,6 +92,15 @@ end
 
 local function destroy_named_panel(player, name)
   destroy_if_present(player.gui.left, name)
+  destroy_if_present(player.gui.relative, name)
+  destroy_if_present(player.gui.screen, name)
+end
+
+local function destroy_if_present_anywhere(player, name)
+  destroy_if_present(player.gui.top, name)
+  destroy_if_present(player.gui.left, name)
+  destroy_if_present(player.gui.center, name)
+  destroy_if_present(player.gui.goal, name)
   destroy_if_present(player.gui.relative, name)
   destroy_if_present(player.gui.screen, name)
 end
@@ -151,6 +167,28 @@ local function item_caption(item_name)
   return {"", icon, name}
 end
 
+local function describe_entity_target(entity)
+  if not entity or not entity.valid then
+    return localised("none")
+  end
+  if entity.name == constants.entity_name and entity.unit_number then
+    return entities.describe_box(util.id_key(entity.unit_number))
+  end
+  return format.position(entity)
+end
+
+local function bool_text(value)
+  return value and "true" or "false"
+end
+
+local function held_stack_caption(inserter_entity)
+  local held_stack = inserter_entity and inserter_entity.valid and inserter_entity.held_stack or nil
+  if held_stack and held_stack.valid_for_read then
+    return {"", item_caption(held_stack.name), " x", tostring(held_stack.count)}
+  end
+  return localised("none")
+end
+
 local function current_box_record(player)
   local record = runtime_state.runtime().players[player.index]
   if not record or not record.opened_trade_box_id then
@@ -177,16 +215,18 @@ end
 
 local function destroy_legacy_mod_button(player)
   local flow = mod_gui.get_button_flow(player)
-  if flow and flow.valid and flow[constants.gui.mod_button] then
-    flow[constants.gui.mod_button].destroy()
+  if flow and flow.valid then
+    destroy_if_present(flow, constants.gui.mod_button)
+    destroy_if_present(flow, LEGACY_CONTROLLER_ROOT)
+    if #flow.children == 0 then
+      flow.destroy()
+    end
   end
-  destroy_if_present(player.gui.relative, "trade_mode_controller_root")
+  destroy_if_present_anywhere(player, constants.gui.mod_button)
+  destroy_if_present_anywhere(player, LEGACY_CONTROLLER_ROOT)
 end
 
 local function main_tab_count(player)
-  if player.admin then
-    return 4
-  end
   return 3
 end
 
@@ -245,6 +285,50 @@ end
 
 local function balance_caption(player)
   return localised("balance-label", format.localised_money(player_balance(player)))
+end
+
+local function hud_panel(player)
+  return player.gui.relative[constants.gui.hud_root] or player.gui.left[constants.gui.hud_root]
+end
+
+local function ensure_hud_panel(player)
+  local panel = hud_panel(player)
+  if panel and panel.valid then
+    return panel
+  end
+
+  panel = player.gui.relative.add({
+    type = "frame",
+    name = constants.gui.hud_root,
+    style = "inside_shallow_frame_with_padding",
+    direction = "vertical",
+    anchor = {
+      gui = defines.relative_gui_type.standalone_character_gui,
+      position = defines.relative_gui_position.right,
+    },
+  })
+  panel.style.vertical_spacing = 4
+  panel.style.left_margin = 6
+
+  local button = panel.add({
+    type = "button",
+    name = constants.gui.mod_button,
+    caption = localised("economy"),
+    tooltip = localised("trade-market"),
+  })
+  button.style.horizontally_stretchable = true
+  button.style.minimal_width = 130
+
+  local money = panel.add({
+    type = "label",
+    name = constants.gui.hud_balance,
+    style = "caption_label",
+    caption = "",
+  })
+  money.style.single_line = false
+  money.style.horizontally_stretchable = true
+
+  return panel
 end
 
 local function add_window_titlebar(frame, title)
@@ -360,31 +444,28 @@ local function add_metric_card(parent, title, value, note)
   end
 end
 
-local function ensure_mod_button(player)
-  local button = player.gui.relative[constants.gui.mod_button]
-  if button and button.valid then
-    return button
-  end
-
-  return player.gui.relative.add({
-    type = "sprite-button",
-    name = constants.gui.mod_button,
-    style = mod_gui.button_style,
-    sprite = "item/trade-box",
-    tooltip = localised("trade-market"),
-    anchor = {
-      gui = defines.relative_gui_type.controller_gui,
-      position = defines.relative_gui_position.right,
-    },
-  })
-end
-
 local function refresh_mod_button(player)
   destroy_legacy_mod_button(player)
-  local button = ensure_mod_button(player)
-  if button then
-    button.tooltip = {"", localised("trade-market"), "\n", balance_caption(player)}
+  if player and player.valid then
+    player.set_shortcut_available(constants.shortcut_name, false)
   end
+  local panel = ensure_hud_panel(player)
+  local label = find_descendant(panel, constants.gui.hud_balance)
+  if label then
+    label.caption = balance_caption(player)
+  end
+end
+
+local function round_money_value(amount)
+  local value = tonumber(amount) or 0
+  if value >= 0 then
+    return math.floor(value + 0.5)
+  end
+  return math.ceil(value - 0.5)
+end
+
+local function rounded_localised_money(amount)
+  return format.localised_money(round_money_value(amount))
 end
 
 local function refresh_window_balance(player)
@@ -399,51 +480,144 @@ local function add_two_column_header(table_element, left, right)
   table_element.add({type = "label", style = "bold_label", caption = right})
 end
 
-local function add_series_graph(parent, title, series)
+local function add_series_graph(player, parent, chart_key, title, series)
   local frame = parent.add({type = "frame", style = "inside_shallow_frame_with_padding", direction = "vertical"})
   frame.style.horizontally_stretchable = true
 
-  local summary = graph_series.summary(series)
-  frame.add({
-    type = "label",
-    style = "caption_label",
-    caption = {
-      "",
-      title,
-      "  •  ",
-      localised("latest-avg-peak", format.localised_money(summary.latest), format.localised_money(summary.average), format.localised_money(summary.peak)),
-    },
-  })
-  frame.add({
-    type = "label",
-    style = "caption_label",
-    caption = localised("median-and-volatility", format.localised_money(summary.median), format.localised_money(summary.stddev)),
-  })
-
-  local bucket_row = frame.add({type = "flow", direction = "horizontal"})
-  bucket_row.style.horizontally_stretchable = true
-  bucket_row.style.horizontal_spacing = 2
-
   if #series == 0 then
+    frame.add({type = "label", style = "caption_label", caption = title})
     frame.add({type = "label", style = "caption_label", caption = localised("graph-empty")})
     return
   end
 
-  for bucket_index, value in ipairs(series) do
-    local bar = bucket_row.add({
-      type = "progressbar",
-      value = summary.peak > 0 and (value / summary.peak) or 0,
-    })
-    bar.style.horizontally_stretchable = true
-    bar.style.minimal_width = 8
-    bar.tooltip = localised("graph-bucket-tooltip", tostring(bucket_index), format.localised_money(value))
+  local summary = graph_series.summary(series)
+  local title_label = frame.add({
+    type = "label",
+    style = "bold_label",
+    caption = title,
+  })
+  title_label.style.single_line = false
+  title_label.style.horizontally_stretchable = true
+
+  local summary_label = frame.add({
+    type = "label",
+    style = "caption_label",
+    caption = {
+      "",
+      localised("latest-avg-peak", rounded_localised_money(summary.latest), rounded_localised_money(summary.average), rounded_localised_money(summary.peak)),
+    },
+  })
+  summary_label.style.single_line = false
+  summary_label.style.horizontally_stretchable = true
+
+  local graph_drawn = charts_runtime.render_series_camera(
+    player,
+    frame,
+    chart_key,
+    series,
+    localised("latest-avg-peak", rounded_localised_money(summary.latest), rounded_localised_money(summary.average), rounded_localised_money(summary.peak))
+  )
+  if not graph_drawn then
+    frame.add({type = "label", style = "caption_label", caption = localised("graph-empty")})
   end
 
   frame.add({
     type = "label",
     style = "caption_label",
-    caption = localised("graph-window-note"),
+    caption = localised("graph-window-note", tostring(GRAPH_BUCKET_SECONDS), tostring(GRAPH_WINDOW_MINUTES)),
   })
+end
+
+local function add_player_income_graph(player, parent, force_name, metrics_state, second)
+  local frame = parent.add({type = "frame", style = "inside_shallow_frame_with_padding", direction = "vertical"})
+  frame.style.horizontally_stretchable = true
+
+  local rows = graph_series.per_player_income(metrics_state, second, GRAPH_WINDOW_SECONDS, GRAPH_BUCKET_COUNT, force_name, function(player_id)
+    return runtime_state.player_in_force(player_id, force_name)
+  end)
+
+  local max_players = 4
+  if #rows > max_players then
+    while #rows > max_players do
+      table.remove(rows)
+    end
+  end
+
+  frame.add({type = "label", style = "bold_label", caption = localised("income-graph-player")})
+  if #rows == 0 then
+    frame.add({type = "label", style = "caption_label", caption = localised("graph-empty")})
+    return
+  end
+
+  local series_map = {}
+  local combined = {}
+  local legend_entries = {}
+  for index = 1, GRAPH_BUCKET_COUNT do
+    combined[index] = 0
+  end
+
+  for _, row in ipairs(rows) do
+    local base_name = runtime_state.player_name(row.player_id)
+    local display_name = base_name
+    if series_map[display_name] ~= nil then
+      display_name = base_name .. " #" .. tostring(row.player_id)
+    end
+
+    legend_entries[#legend_entries + 1] = {
+      name = display_name,
+      total = row.total or 0,
+    }
+    series_map[display_name] = row.series
+    for index = 1, #row.series do
+      combined[index] = combined[index] + (row.series[index] or 0)
+    end
+  end
+
+  table.sort(legend_entries, function(left, right)
+    if left.total == right.total then
+      return left.name < right.name
+    end
+    return left.total > right.total
+  end)
+
+  local summary = graph_series.summary(combined)
+  local summary_label = frame.add({
+    type = "label",
+    style = "caption_label",
+    caption = localised(
+      "latest-avg-peak",
+      rounded_localised_money(summary.latest),
+      rounded_localised_money(summary.average),
+      rounded_localised_money(summary.peak)
+    ),
+  })
+  summary_label.style.single_line = false
+  summary_label.style.horizontally_stretchable = true
+
+  local graph_drawn = charts_runtime.render_multi_series_camera(
+    player,
+    frame,
+    "player-income",
+    series_map,
+    localised("income-graph-player-note", tostring(#legend_entries), tostring(GRAPH_WINDOW_MINUTES)),
+    720,
+    170
+  )
+
+  if not graph_drawn then
+    frame.add({type = "label", style = "caption_label", caption = localised("graph-empty")})
+    return
+  end
+
+  local legend = frame.add({type = "flow", direction = "horizontal"})
+  legend.style.horizontally_stretchable = true
+  legend.style.horizontal_spacing = 12
+  for index, entry in ipairs(legend_entries) do
+    local label = legend.add({type = "label", style = "caption_label", caption = entry.name})
+    label.style.font_color = charts_runtime.series_color(index)
+  end
+
+  frame.add({type = "label", style = "caption_label", caption = localised("income-graph-player-note", tostring(#legend_entries), tostring(GRAPH_WINDOW_MINUTES))})
 end
 
 local function sync_contract_form(player)
@@ -509,6 +683,129 @@ local function refresh_trade_box_panel(player)
   end
 end
 
+local function trade_box_context_for_inserter(selected, record)
+  local runtime = runtime_state.runtime()
+  if record and record.pending_box_id then
+    local pending = runtime.trade_boxes[record.pending_box_id]
+    if pending and pending.entity and pending.entity.valid then
+      return pending
+    end
+  end
+
+  local drop_target = selected and selected.drop_target
+  if drop_target and drop_target.valid and drop_target.name == constants.entity_name then
+    local target_record = runtime.trade_boxes[util.id_key(drop_target.unit_number)]
+    if target_record and target_record.entity and target_record.entity.valid then
+      return target_record
+    end
+  end
+
+  if not record or not record.inserter_id then
+    return nil
+  end
+
+  for _, box_record in pairs(runtime.trade_boxes) do
+    if box_record.entity and box_record.entity.valid and box_record.entity.surface.index == selected.surface.index then
+      local nearby = entities.find_nearby_inserter_records(box_record)
+      for _, nearby_record in ipairs(nearby) do
+        if nearby_record.inserter_id == record.inserter_id then
+          return box_record
+        end
+      end
+    end
+  end
+
+  return nil
+end
+
+local function inserter_diagnosis_lines(player, selected, record)
+  local lines = {}
+  lines[#lines + 1] = localised(
+    "inserter-diagnosis-state",
+    bool_text(selected.disabled_by_script),
+    bool_text(selected.disabled_by_control_behavior),
+    bool_text(selected.active)
+  )
+  lines[#lines + 1] = localised(
+    "inserter-diagnosis-targets",
+    describe_entity_target(selected.pickup_target),
+    describe_entity_target(selected.drop_target)
+  )
+  lines[#lines + 1] = localised("inserter-diagnosis-held", held_stack_caption(selected))
+
+  if selected.disabled_by_control_behavior then
+    lines[#lines + 1] = localised("inserter-diagnosis-control")
+  end
+
+  if not selected.disabled_by_script then
+    lines[#lines + 1] = localised("inserter-diagnosis-enabled")
+    return lines
+  end
+
+  local box_record = trade_box_context_for_inserter(selected, record)
+  if not box_record then
+    lines[#lines + 1] = localised("inserter-diagnosis-no-context")
+    return lines
+  end
+  lines[#lines + 1] = localised("inserter-diagnosis-box-context", entities.describe_box(box_record.box_id))
+
+  local order = orders.get_by_box_id(root().orders, box_record.box_id)
+  if not order then
+    lines[#lines + 1] = localised("inserter-diagnosis-no-order", entities.describe_box(box_record.box_id))
+    return lines
+  end
+  lines[#lines + 1] = localised("inserter-diagnosis-order-context", tostring(order.id), localised_status(order.status))
+
+  if order.status ~= "active" then
+    lines[#lines + 1] = localised("inserter-diagnosis-order-status", localised_status(order.status))
+    return lines
+  end
+
+  local pending_price = util.is_positive_integer(record and record.pending_unit_price) and record.pending_unit_price or nil
+  local settled_unit_price = pending_price or order.unit_price
+  local min_unit_price = record and record.min_unit_price or nil
+  lines[#lines + 1] = localised(
+    "inserter-diagnosis-price-context",
+    format.localised_money(settled_unit_price),
+    min_unit_price and format.localised_money(min_unit_price) or localised("not-set")
+  )
+
+  if min_unit_price == nil then
+    lines[#lines + 1] = localised("inserter-diagnosis-min-not-set")
+    return lines
+  end
+
+  if settled_unit_price < min_unit_price then
+    lines[#lines + 1] = localised(
+      "inserter-diagnosis-price-too-low",
+      format.localised_money(settled_unit_price),
+      format.localised_money(min_unit_price)
+    )
+    return lines
+  end
+
+  local buyer_wallet_id = runtime_state.order_wallet_id(order) or order.buyer_id
+  local buyer_balance = ledger.get_balance(root().ledger, buyer_wallet_id)
+  lines[#lines + 1] = localised(
+    "inserter-diagnosis-wallet-context",
+    runtime_state.actor_name(buyer_wallet_id),
+    format.localised_money(buyer_balance),
+    format.localised_money(order.unit_price)
+  )
+  local affordable_units = math.floor(buyer_balance / order.unit_price)
+  if affordable_units <= 0 then
+    lines[#lines + 1] = localised(
+      "inserter-diagnosis-buyer-empty",
+      format.localised_money(buyer_balance),
+      format.localised_money(order.unit_price)
+    )
+    return lines
+  end
+
+  lines[#lines + 1] = localised("inserter-diagnosis-generic")
+  return lines
+end
+
 local function refresh_inserter_panel(player)
   local frame = inserter_panel(player)
   if not frame then
@@ -542,6 +839,11 @@ local function refresh_inserter_panel(player)
     localised("minimum-acceptable-price"),
     record and record.min_unit_price and format.localised_money(record.min_unit_price) or localised("not-set")
   )
+  local diagnosis_lines = inserter_diagnosis_lines(player, selected, record)
+  add_wrapped_label(content, "bold_label", localised("inserter-diagnosis-header"))
+  for _, line in ipairs(diagnosis_lines) do
+    add_wrapped_label(content, "caption_label", line)
+  end
 
   local edit_row = content.add({type = "flow", direction = "horizontal", style = "player_input_horizontal_flow"})
   edit_row.style.horizontally_stretchable = true
@@ -616,6 +918,43 @@ local function refresh_market_tab(player)
   add_detail_row(summary_content, localised("active-orders"), tostring(active_count))
   add_detail_row(summary_content, localised("paused-orders"), tostring(paused_count))
   add_detail_row(summary_content, localised("buyers"), tostring(buyer_count))
+
+  local force_name = player_force_name(player)
+  local snapshot = economy.snapshot(force_name)
+  local second = runtime_state.current_second(game.tick)
+  local state = root()
+  local last_minute_trade = metrics.trade_last_minute(state.metrics, second, force_name)
+  local last_minute_ubi = metrics.ubi_last_minute(state.metrics, second, force_name)
+  local online_player_count = #runtime_state.online_player_ids(force_name)
+  local team_gold_per_second, ore_per_player_per_minute =
+    ubi.compute_team_gold_per_second(constants.ubi, snapshot.recent_raw_ore_per_minute, online_player_count)
+
+  summary_content.add({type = "line", direction = "horizontal"})
+  add_wrapped_label(summary_content, "bold_label", localised("market-economy"))
+  add_detail_row(summary_content, localised("last-minute-trade"), format.localised_money(last_minute_trade))
+  add_detail_row(summary_content, localised("last-minute-ubi"), format.localised_money(last_minute_ubi))
+  add_detail_row(summary_content, localised("ore-throughput"), localised("units-per-minute-compact", string.format("%.1f", snapshot.recent_raw_ore_per_minute)))
+  add_wrapped_label(summary_content, "caption_label", localised("ubi-formula"))
+  add_wrapped_label(
+    summary_content,
+    "caption_label",
+    localised(
+      "ubi-variables",
+      string.format("%.2f", constants.ubi.base_income or 0),
+      string.format("%.3f", constants.ubi.income_scale or 0),
+      string.format("%.3f", constants.ubi.income_exponent or 0),
+      tostring(online_player_count)
+    )
+  )
+  add_wrapped_label(
+    summary_content,
+    "caption_label",
+    localised(
+      "ubi-sample",
+      string.format("%.2f", ore_per_player_per_minute or 0),
+      string.format("%.2f", team_gold_per_second or 0)
+    )
+  )
   add_wrapped_label(summary_content, "caption_label", localised("market-filter-note"))
   add_wrapped_label(summary_content, "caption_label", localised("market-trade-box-note"))
 
@@ -654,7 +993,14 @@ local function refresh_contract_detail(player)
   local state = root()
   local ui = ui_state(player.index)
   local selected = ui.selected_contract_id and contracts.get_by_id(state.contracts, ui.selected_contract_id) or nil
-  if not selected or runtime_state.contract_force_name(selected) ~= player_force_name(player) then
+  local force_name = player_force_name(player)
+  local visible_for_force = selected
+    and (
+      not force_name
+      or selected.force_name == nil
+      or selected.force_name == force_name
+    )
+  if not visible_for_force then
     container.add({type = "label", style = "caption_label", caption = localised("select-contract")})
     return
   end
@@ -745,7 +1091,6 @@ local function refresh_economy_tab(player)
   local snapshot = economy.snapshot(force_name)
   local second = runtime_state.current_second(game.tick)
   local state = root()
-  local openish_contracts = contracts.count_openish(state.contracts, force_name)
 
   local cards = container.add({type = "flow", direction = "horizontal"})
   cards.style.horizontally_stretchable = true
@@ -759,12 +1104,16 @@ local function refresh_economy_tab(player)
   graph_row.style.horizontally_stretchable = true
   graph_row.style.horizontal_spacing = 12
 
-  local trade_income_series = graph_series.trade(state.metrics, second, 60, 12, force_name)
-  local ubi_income_series = graph_series.ubi(state.metrics, second, 60, 12, force_name)
+  local trade_income_series = graph_series.trade(state.metrics, second, GRAPH_WINDOW_SECONDS, GRAPH_BUCKET_COUNT, force_name)
+  local ubi_income_series = graph_series.ubi(state.metrics, second, GRAPH_WINDOW_SECONDS, GRAPH_BUCKET_COUNT, force_name)
   local total_income_series = graph_series.combine(trade_income_series, ubi_income_series)
-  add_series_graph(graph_row, localised("income-graph-trade"), trade_income_series)
-  add_series_graph(graph_row, localised("income-graph-ubi"), ubi_income_series)
-  add_series_graph(graph_row, localised("income-graph-total"), total_income_series)
+  add_series_graph(player, graph_row, "trade-income", localised("income-graph-trade"), trade_income_series)
+  add_series_graph(player, graph_row, "ubi-income", localised("income-graph-ubi"), ubi_income_series)
+  add_series_graph(player, graph_row, "total-income", localised("income-graph-total"), total_income_series)
+
+  local player_graph_row = container.add({type = "flow", direction = "horizontal"})
+  player_graph_row.style.horizontally_stretchable = true
+  add_player_income_graph(player, player_graph_row, force_name, state.metrics, second)
 
   local upper_row = container.add({type = "flow", direction = "horizontal"})
   upper_row.style.horizontally_stretchable = true
@@ -828,72 +1177,6 @@ local function refresh_economy_tab(player)
       payers_table.add({type = "label", caption = format.localised_money(row.amount)})
     end
   end
-end
-
-local function refresh_admin_tab(player)
-  if not player.admin then
-    return
-  end
-
-  local container = main_element(player, constants.gui.admin_tab)
-  if not container then
-    return
-  end
-
-  clear_children(container)
-  local force_name = player_force_name(player)
-  local snapshot = economy.snapshot(force_name)
-  local second = runtime_state.current_second(game.tick)
-  local state = root()
-
-  local active_orders = 0
-  for _, order in ipairs(orders.list_current(state.orders)) do
-    if runtime_state.order_force_name(order) == force_name then
-      active_orders = active_orders + 1
-    end
-  end
-
-  local cards = container.add({type = "flow", direction = "horizontal"})
-  cards.style.horizontally_stretchable = true
-  cards.style.horizontal_spacing = 12
-  add_metric_card(cards, localised("active-orders"), tostring(active_orders), localised("buy-orders"))
-  add_metric_card(cards, localised("contracts"), tostring(openish_contracts), localised("contracts-open-count", openish_contracts))
-  add_metric_card(cards, localised("last-minute-trade"), format.localised_money(metrics.trade_last_minute(state.metrics, second, force_name)), localised("rolling-window"))
-  add_metric_card(cards, localised("last-minute-ubi"), format.localised_money(metrics.ubi_last_minute(state.metrics, second, force_name)), localised("rolling-window"))
-
-  local notes_row = container.add({type = "flow", direction = "horizontal"})
-  notes_row.style.horizontally_stretchable = true
-  notes_row.style.horizontal_spacing = 12
-
-  local _, notes_content = add_section(notes_row, localised("admin-diagnostics"))
-  add_wrapped_label(notes_content, "caption_label", localised("chart-tag-scope-note"))
-  add_wrapped_label(notes_content, "caption_label", localised("admin-commands-note"))
-
-  local _, command_content = add_section(notes_row, localised("quick-commands"))
-  add_wrapped_label(command_content, "caption_label", {"", "/trade_status  ", localised("command-help-trade-status")})
-  add_wrapped_label(command_content, "caption_label", {"", "/trade_orders  ", localised("command-help-trade-orders")})
-  add_wrapped_label(command_content, "caption_label", {"", "/trade_contracts  ", localised("command-help-trade-contracts")})
-  add_wrapped_label(command_content, "caption_label", {"", "/trade_money_last_minute  ", localised("command-help-trade-money-last-minute")})
-  add_wrapped_label(command_content, "caption_label", {"", "/trade_ubi_last_minute  ", localised("command-help-trade-ubi-last-minute")})
-
-  local status_row = container.add({type = "flow", direction = "horizontal"})
-  status_row.style.horizontally_stretchable = true
-  status_row.style.horizontal_spacing = 12
-
-  local _, economy_content = add_section(status_row, localised("economy-status"))
-  add_detail_row(economy_content, localised("ubi-rate"), localised("gold-per-second", string.format("%.2f", snapshot.gold_per_second)))
-  add_detail_row(economy_content, localised("ore-throughput"), localised("units-per-minute-compact", string.format("%.1f", snapshot.recent_raw_ore_per_minute)))
-  add_report_lines(economy_content, commands_runtime.render_trade_status(force_name), 120)
-
-  local lower_row = container.add({type = "flow", direction = "horizontal"})
-  lower_row.style.horizontally_stretchable = true
-  lower_row.style.horizontal_spacing = 12
-
-  local _, orders_content = add_section(lower_row, localised("order-snapshot"))
-  add_report_lines(orders_content, commands_runtime.render_trade_orders(force_name), 120)
-
-  local _, contracts_content = add_section(lower_row, localised("contract-snapshot"))
-  add_report_lines(contracts_content, commands_runtime.render_trade_contracts(force_name), 120)
 end
 
 local function build_market_tab(player, container)
@@ -1019,103 +1302,97 @@ function gui.refresh_main(player)
     refresh_market_tab(player)
     refresh_contracts_tab(player)
     refresh_economy_tab(player)
-    refresh_admin_tab(player)
     refresh_window_balance(player)
   end
   refresh_mod_button(player)
 end
 
+local function add_main_tab_scroller(tabs, caption, content_name)
+  local tab = tabs.add({type = "tab", caption = caption})
+  local scroller = tabs.add({
+    type = "scroll-pane",
+    direction = "vertical",
+    horizontal_scroll_policy = "never",
+    vertical_scroll_policy = "auto-and-reserve-space",
+  })
+  scroller.style.horizontally_stretchable = true
+  scroller.style.vertically_stretchable = true
+  scroller.style.horizontally_squashable = true
+  scroller.style.vertically_squashable = true
+
+  local content = scroller.add({type = "flow", name = content_name, direction = "vertical"})
+  content.style.horizontally_stretchable = true
+  content.style.vertical_spacing = 12
+  content.style.top_padding = 12
+  content.style.right_padding = 12
+  content.style.bottom_padding = 12
+  content.style.left_padding = 12
+
+  tabs.add_tab(tab, scroller)
+  return content
+end
+
 function gui.open_main(player)
   if main_frame(player) then
     gui.refresh_main(player)
-    main_frame(player).bring_to_front()
+    local frame = main_frame(player)
+    frame.bring_to_front()
+    if player and player.valid then
+      player.opened = frame
+    end
     set_main_shortcut_toggled(player, true)
     return
   end
 
   local frame = player.gui.screen.add({type = "frame", name = constants.gui.screen_root, direction = "vertical"})
   frame.auto_center = true
-  frame.style.minimal_width = 900
-  frame.style.maximal_height = math.floor((player.display_resolution.height / player.display_scale) * 0.84)
+  local screen_width = player.display_resolution.width / player.display_scale
+  local screen_height = player.display_resolution.height / player.display_scale
+  local target_width = math.floor(math.max(760, math.min(1120, screen_width - 64)))
+  local target_height = math.floor(math.max(520, math.min(760, screen_height - 84)))
+  frame.style.width = target_width
+  frame.style.height = target_height
   add_window_titlebar(frame, localised("trade-market"))
 
   local body = frame.add({type = "frame", style = "inside_deep_frame", direction = "vertical"})
   body.style.horizontally_stretchable = true
   body.style.vertically_stretchable = true
   local tabs = body.add({type = "tabbed-pane", name = constants.gui.main_tabs, style = "tabbed_pane_with_no_side_padding"})
+  tabs.style.horizontally_stretchable = true
   tabs.style.vertically_stretchable = true
 
-  local market_tab = tabs.add({type = "tab", caption = localised("market")})
-  local market_content = tabs.add({type = "flow", name = constants.gui.market_tab, direction = "vertical"})
-  market_content.style.horizontally_stretchable = true
-  market_content.style.vertically_stretchable = true
-  market_content.style.vertical_spacing = 12
-  market_content.style.top_padding = 12
-  market_content.style.right_padding = 12
-  market_content.style.bottom_padding = 12
-  market_content.style.left_padding = 12
-  tabs.add_tab(market_tab, market_content)
+  local market_content = add_main_tab_scroller(tabs, localised("market"), constants.gui.market_tab)
   build_market_tab(player, market_content)
 
-  local contracts_tab = tabs.add({type = "tab", caption = localised("contracts")})
-  local contracts_content = tabs.add({type = "flow", name = constants.gui.contracts_tab, direction = "vertical"})
-  contracts_content.style.horizontally_stretchable = true
-  contracts_content.style.vertically_stretchable = true
-  contracts_content.style.vertical_spacing = 12
-  contracts_content.style.top_padding = 12
-  contracts_content.style.right_padding = 12
-  contracts_content.style.bottom_padding = 12
-  contracts_content.style.left_padding = 12
-  tabs.add_tab(contracts_tab, contracts_content)
+  local contracts_content = add_main_tab_scroller(tabs, localised("contracts"), constants.gui.contracts_tab)
   build_contracts_tab(player, contracts_content)
 
-  local economy_tab = tabs.add({type = "tab", caption = localised("economy")})
-  local economy_content = tabs.add({type = "flow", name = constants.gui.economy_tab, direction = "vertical"})
-  economy_content.style.horizontally_stretchable = true
-  economy_content.style.vertically_stretchable = true
-  economy_content.style.vertical_spacing = 12
-  economy_content.style.top_padding = 12
-  economy_content.style.right_padding = 12
-  economy_content.style.bottom_padding = 12
-  economy_content.style.left_padding = 12
-  tabs.add_tab(economy_tab, economy_content)
-
-  if player.admin then
-    local admin_tab = tabs.add({type = "tab", caption = localised("admin")})
-    local admin_outer = tabs.add({type = "flow", direction = "vertical"})
-    admin_outer.style.horizontally_stretchable = true
-    admin_outer.style.vertically_stretchable = true
-    admin_outer.style.top_padding = 12
-    admin_outer.style.right_padding = 12
-    admin_outer.style.bottom_padding = 12
-    admin_outer.style.left_padding = 12
-    local admin_scroll = admin_outer.add({
-      type = "scroll-pane",
-      name = constants.gui.admin_scroll,
-      direction = "vertical",
-      vertical_scroll_policy = "auto-and-reserve-space",
-    })
-    admin_scroll.style.horizontally_stretchable = true
-    admin_scroll.style.vertically_stretchable = true
-    local admin_content = admin_scroll.add({type = "flow", name = constants.gui.admin_tab, direction = "vertical"})
-    admin_content.style.horizontally_stretchable = true
-    admin_content.style.vertical_spacing = 12
-    tabs.add_tab(admin_tab, admin_outer)
-  end
+  add_main_tab_scroller(tabs, localised("economy"), constants.gui.economy_tab)
 
   local footer = frame.add({type = "frame", style = "subheader_frame"})
   footer.style.horizontally_stretchable = true
   footer.add({type = "label", name = constants.gui.window_balance, style = "subheader_caption_label", caption = ""})
 
   tabs.selected_tab_index = math.max(1, math.min(ui_state(player.index).selected_main_tab or 1, main_tab_count(player)))
+  player.opened = frame
   set_main_shortcut_toggled(player, true)
   gui.refresh_main(player)
 end
 
+function gui.close_main(player)
+  local frame = main_frame(player)
+  if frame then
+    if player and player.valid and player.opened == frame then
+      player.opened = nil
+    end
+    frame.destroy()
+  end
+  set_main_shortcut_toggled(player, false)
+end
+
 function gui.toggle_main(player)
   if main_frame(player) then
-    main_frame(player).destroy()
-    set_main_shortcut_toggled(player, false)
+    gui.close_main(player)
   else
     gui.open_main(player)
   end
@@ -1257,10 +1534,7 @@ function gui.handle_click(event)
   end
 
   if name == "trade_mode_close_main" then
-    if main_frame(player) then
-      main_frame(player).destroy()
-    end
-    set_main_shortcut_toggled(player, false)
+    gui.close_main(player)
     return
   end
 

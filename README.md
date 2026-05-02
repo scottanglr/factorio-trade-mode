@@ -40,9 +40,9 @@ Release zips include only the distributable mod files (`info.json`, `control.lua
 
 ### Dependency notes for players
 
-- You do **not** need to install any extra libraries manually.
-- Runtime helper modules (including the stats helper used by economy graphs) are bundled inside `trade_mode/` and ship in the release zip.
-- Installing/updating this mod is still just “drop in one zip/folder and enable it”.
+- This mod now depends on `factorio-charts` for economy graph rendering.
+- Install/update both mods with the in-game mod manager, or place both zip/folder mods in your `mods` directory.
+- Runtime helper modules for business logic are still bundled inside `trade_mode/` and ship in this release zip.
 
 ## For Players
 
@@ -65,7 +65,7 @@ Release zips include only the distributable mod files (`info.json`, `control.lua
 
 - Keyboard shortcut: `Ctrl + T`
 - Alternate shortcut: `Shift + T`
-- Top-right mod button near the minimap: `Trade Market`
+- Bottom-left HUD button near character controls: `Economy`
 
 ### Admin commands
 

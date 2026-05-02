@@ -13,6 +13,8 @@ local constants = {
     screen_root = "trade_mode_screen_root",
     main_tabs = "trade_mode_main_tabs",
     mod_button = "trade_mode_mod_button",
+    hud_root = "trade_mode_hud_root",
+    hud_balance = "trade_mode_hud_balance",
     market_filter = "trade_mode_market_filter",
     market_online_only = "trade_mode_market_online_only",
     market_results = "trade_mode_market_results",
@@ -68,6 +70,12 @@ local constants = {
   ticks = {
     second = 60,
     ui_refresh = 30,
+  },
+
+  metrics = {
+    retention_seconds = 300,
+    graph_window_seconds = 300,
+    graph_bucket_count = 12,
   },
 }
 

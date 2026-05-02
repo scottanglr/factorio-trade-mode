@@ -31,6 +31,10 @@ local function normalize_box_id(box_id)
   return util.id_key(box_id)
 end
 
+local function seller_key(player_id)
+  return tostring(util.id_key(player_id))
+end
+
 local function validate_status(status)
   if not VALID_STATUSES[status] then
     error("invalid order status")
@@ -78,6 +82,7 @@ function orders.create_order(state, fields)
     total_traded = 0,
     total_units_traded = 0,
     first_fill_notified = false,
+    seller_first_fill_notified = {},
   }
 
   state.by_id[order.id] = order
@@ -116,6 +121,7 @@ function orders.update_order(state, order_id, fields)
     util.assert_non_empty_string(fields.item_name, "item_name")
     if order.item_name ~= fields.item_name then
       order.first_fill_notified = false
+      order.seller_first_fill_notified = {}
     end
     order.item_name = fields.item_name
   end
@@ -284,11 +290,29 @@ function orders.normalize(state)
     if order.first_fill_notified == nil then
       order.first_fill_notified = (order.total_units_traded or 0) > 0
     end
+    if order.seller_first_fill_notified == nil then
+      order.seller_first_fill_notified = {}
+      if util.is_positive_integer(order.last_recipient_id) then
+        order.seller_first_fill_notified[seller_key(order.last_recipient_id)] = true
+      end
+    end
     if order.last_trade_unit_price ~= nil then
       pricing.validate_unit_price(order.last_trade_unit_price)
     end
   end
   return state
+end
+
+function orders.is_first_fill_for_seller(order, seller_player_index)
+  util.assert_positive_integer(seller_player_index, "seller_player_index")
+  order.seller_first_fill_notified = order.seller_first_fill_notified or {}
+  return order.seller_first_fill_notified[seller_key(seller_player_index)] ~= true
+end
+
+function orders.mark_first_fill_for_seller(order, seller_player_index)
+  util.assert_positive_integer(seller_player_index, "seller_player_index")
+  order.seller_first_fill_notified = order.seller_first_fill_notified or {}
+  order.seller_first_fill_notified[seller_key(seller_player_index)] = true
 end
 
 return orders
