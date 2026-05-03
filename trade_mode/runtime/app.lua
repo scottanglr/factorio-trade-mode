@@ -56,9 +56,13 @@ local function handle_built_entity(event)
   end
 
   if entity.name == constants.entity_name then
-    entities.register_trade_box(entity)
+    local record = entities.register_trade_box(entity)
+    if record then
+      trade.mark_box_dirty(record.box_id)
+    end
   elseif entity.type == "inserter" then
     entities.register_inserter(entity)
+    trade.mark_nearby_trade_boxes_dirty(entity)
   end
 end
 
@@ -81,6 +85,9 @@ local function handle_removed_entity(event)
   end
 
   if entity_id and runtime.inserters[entity_id] then
+    if entity.valid then
+      trade.mark_nearby_trade_boxes_dirty(entity)
+    end
     runtime.inserters[entity_id] = nil
     return
   end
@@ -88,6 +95,7 @@ local function handle_removed_entity(event)
   if entity.valid and entity.name == constants.entity_name then
     entities.unregister_trade_box(entity)
   elseif entity.valid and entity.type == "inserter" and entity_id then
+    trade.mark_nearby_trade_boxes_dirty(entity)
     runtime.inserters[entity_id] = nil
   end
 end
@@ -289,6 +297,11 @@ local function add_remote_interface()
         orders = order_rows,
         tracked_trade_boxes = tracked_trade_boxes,
         tracked_inserters = tracked_inserters,
+        reconcile = {
+          queue_size = #(state.runtime.dirty_trade_boxes or {}),
+          queued_trade_boxes = state.runtime.dirty_trade_boxes or {},
+          stats = state.runtime.reconcile_stats,
+        },
         economy = state.runtime.economy_snapshot,
         economy_by_force = state.runtime.economy_snapshots,
         inserter_stats = state.inserter_stats.by_id,
@@ -302,7 +315,9 @@ local function add_remote_interface()
       }
     end,
     credit_player = function(player_index, amount)
-      ledger.credit(runtime_state.root().ledger, runtime_state.wallet_id_for_player(player_index), amount, "remote_test_credit")
+      local wallet_id = runtime_state.wallet_id_for_player(player_index)
+      ledger.credit(runtime_state.root().ledger, wallet_id, amount, "remote_test_credit")
+      trade.mark_orders_for_wallet_dirty(wallet_id)
     end,
     create_order = function(box_unit_number, buyer_id, item_name, unit_price)
       local box_id = util.id_key(box_unit_number)
@@ -326,6 +341,7 @@ local function add_remote_interface()
           entities.sync_box_filters(box_id)
           entities.refresh_tags_for_box(box_id)
         end
+        trade.mark_box_dirty(box_id)
       end
       return created
     end,
@@ -344,6 +360,23 @@ local function add_remote_interface()
       })
       if updated.ok then
         entities.refresh_tags_for_box(box_id)
+        trade.mark_box_dirty(box_id)
+      end
+      return updated
+    end,
+    update_order_status = function(box_unit_number, status)
+      local box_id = util.id_key(box_unit_number)
+      local order = orders.get_by_box_id(runtime_state.root().orders, box_id)
+      if not order then
+        return {
+          ok = false,
+          error = "order_not_found",
+        }
+      end
+      local updated = orders.set_status(runtime_state.root().orders, order.id, status, game.tick)
+      if updated.ok then
+        entities.refresh_tags_for_box(box_id)
+        trade.mark_box_dirty(box_id)
       end
       return updated
     end,
@@ -398,6 +431,27 @@ local function add_remote_interface()
     end,
     reconcile_now = function()
       trade.reconcile_all_boxes(game.tick)
+    end,
+    reconcile_stats = function()
+      local runtime = runtime_state.runtime()
+      local queued = {}
+      for _, box_id in ipairs(runtime.dirty_trade_boxes or {}) do
+        queued[#queued + 1] = box_id
+      end
+      return {
+        queue_size = #queued,
+        queued_trade_boxes = queued,
+        stats = runtime.reconcile_stats,
+      }
+    end,
+    test_reset_reconcile_stats = function(clear_queue)
+      trade.reset_reconcile_stats()
+      if clear_queue then
+        trade.clear_reconcile_queue()
+      end
+      return {
+        ok = true,
+      }
     end,
     tick_second_now = function()
       economy.tick_second(runtime_state.current_second(game.tick))
@@ -511,22 +565,24 @@ function app.register()
   add_remote_interface()
 
   script.on_init(function()
-    runtime_state.root()
+    runtime_state.initialize()
     charts_runtime.initialize()
     initialize_force_wallets()
     initialize_players()
     scan_existing_trade_boxes()
     scan_existing_inserters()
+    trade.mark_all_trade_boxes_dirty()
     entities.refresh_all_tags()
   end)
 
   script.on_configuration_changed(function()
-    runtime_state.root()
+    runtime_state.initialize()
     charts_runtime.initialize()
     initialize_force_wallets()
     initialize_players()
     scan_existing_trade_boxes()
     scan_existing_inserters()
+    trade.mark_all_trade_boxes_dirty()
     entities.refresh_all_tags()
   end)
 
@@ -564,7 +620,7 @@ function app.register()
   end)
 
   script.on_nth_tick(1, function(event)
-    trade.reconcile_all_boxes(event.tick)
+    trade.process_reconcile_queue(event.tick)
   end)
   script.on_nth_tick(constants.ticks.second, function(event)
     economy.tick_second(runtime_state.current_second(event.tick))

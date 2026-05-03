@@ -4,6 +4,7 @@ local ledger = require("trade_mode.core.ledger")
 local metrics = require("trade_mode.core.metrics")
 local orders = require("trade_mode.core.orders")
 local runtime_state = require("trade_mode.runtime.state")
+local trade = require("trade_mode.runtime.trade")
 local ubi = require("trade_mode.core.ubi")
 
 local economy = {}
@@ -83,7 +84,9 @@ function economy.tick_second(second)
 
     for player_id, amount in pairs(payout_plan.payouts) do
       if amount > 0 then
-        ledger.credit(root.ledger, runtime_state.wallet_id_for_player(player_id), amount, "ubi")
+        local wallet_id = runtime_state.wallet_id_for_player(player_id)
+        ledger.credit(root.ledger, wallet_id, amount, "ubi")
+        trade.mark_orders_for_wallet_dirty(wallet_id)
         metrics.record_ubi(root.metrics, second, amount, player_id, force_name)
       end
     end

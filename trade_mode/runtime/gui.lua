@@ -28,6 +28,8 @@ local TRADE_BOX_STATUS = "trade_mode_status_label"
 local TRADE_BOX_STORED = "trade_mode_stored_count_label"
 local TRADE_BOX_LAST_TRADE = "trade_mode_last_trade_label"
 local TRADE_BOX_TOTAL = "trade_mode_total_traded_label"
+local TRADE_BOX_LOCK_SUMMARY = "trade_mode_trade_box_lock_summary"
+local TRADE_BOX_LOCK_ROWS = "trade_mode_trade_box_lock_rows"
 local INSERTER_CONTENT = "trade_mode_inserter_content"
 local LEGACY_CONTROLLER_ROOT = "trade_mode_controller_root"
 local FEEDBACK_COLORS = {
@@ -447,7 +449,7 @@ end
 local function refresh_mod_button(player)
   destroy_legacy_mod_button(player)
   if player and player.valid then
-    player.set_shortcut_available(constants.shortcut_name, false)
+    player.set_shortcut_available(constants.shortcut_name, true)
   end
   local panel = ensure_hud_panel(player)
   local label = find_descendant(panel, constants.gui.hud_balance)
@@ -628,6 +630,72 @@ local function sync_contract_form(player)
   set_text_if_changed(main_element(player, constants.gui.market_filter), ui.market_filter or "")
 end
 
+local function nearby_locked_inserter_rows(box_record)
+  local rows = {}
+  for _, inserter_record in ipairs(entities.find_nearby_inserter_records(box_record)) do
+    if inserter_record.pending_box_id == box_record.box_id and inserter_record.pending_item_name ~= nil then
+      rows[#rows + 1] = {
+        inserter_id = inserter_record.inserter_id,
+        owner_name = inserter_record.owner_player_index and runtime_state.player_name(inserter_record.owner_player_index) or nil,
+        item_name = inserter_record.pending_item_name,
+        unit_price = util.is_positive_integer(inserter_record.pending_unit_price) and inserter_record.pending_unit_price or nil,
+        last_seen_tick = inserter_record.last_seen_tick or 0,
+      }
+    end
+  end
+
+  table.sort(rows, function(left, right)
+    if left.last_seen_tick == right.last_seen_tick then
+      return left.inserter_id < right.inserter_id
+    end
+    return left.last_seen_tick > right.last_seen_tick
+  end)
+  return rows
+end
+
+local function refresh_trade_box_lock_section(frame, box_record)
+  local summary = find_descendant(frame, TRADE_BOX_LOCK_SUMMARY)
+  local rows_content = find_descendant(frame, TRADE_BOX_LOCK_ROWS)
+  local reset_button = find_descendant(frame, constants.gui.buy_order_reset_locks)
+  if not summary or not rows_content or not reset_button then
+    return
+  end
+
+  clear_children(rows_content)
+  local rows = nearby_locked_inserter_rows(box_record)
+  if #rows == 0 then
+    summary.caption = localised("trade-box-lock-summary-none")
+    summary.style.font_color = {r = 0.78, g = 0.78, b = 0.78}
+    rows_content.add({type = "label", style = "caption_label", caption = localised("trade-box-lock-none-detail")})
+    reset_button.enabled = false
+    return
+  end
+
+  summary.caption = localised("trade-box-lock-summary-active", tostring(#rows))
+  summary.style.font_color = {r = 1, g = 0.84, b = 0.35}
+  local visible_rows = math.min(5, #rows)
+  for index = 1, visible_rows do
+    local row = rows[index]
+    local row_label = rows_content.add({
+      type = "label",
+      style = "caption_label",
+      caption = localised(
+        "trade-box-lock-row",
+        "#" .. tostring(row.inserter_id),
+        item_caption(row.item_name),
+        row.unit_price and format.localised_money(row.unit_price) or localised("unknown"),
+        row.owner_name or localised("unknown")
+      ),
+    })
+    row_label.style.single_line = false
+    row_label.style.horizontally_stretchable = true
+  end
+  if #rows > visible_rows then
+    rows_content.add({type = "label", style = "caption_label", caption = localised("trade-box-lock-more", tostring(#rows - visible_rows))})
+  end
+  reset_button.enabled = true
+end
+
 local function refresh_trade_box_panel(player)
   local frame = buy_order_panel(player)
   if not frame then
@@ -681,6 +749,8 @@ local function refresh_trade_box_panel(player)
     toggle_button.enabled = false
     delete_button.enabled = false
   end
+
+  refresh_trade_box_lock_section(frame, box_record)
 end
 
 local function trade_box_context_for_inserter(selected, record)
@@ -829,8 +899,19 @@ local function refresh_inserter_panel(player)
 
   local content = find_descendant(frame, INSERTER_CONTENT)
   clear_children(content)
+  local has_pending_state =
+    record and
+    record.pending_box_id ~= nil and
+    record.pending_item_name ~= nil and
+    util.is_positive_integer(record.pending_unit_price)
   add_detail_row(content, localised("owner"), record and record.owner_player_index and runtime_state.player_name(record.owner_player_index) or localised("unknown"))
   add_detail_row(content, localised("pending-box"), record and record.pending_box_id and entities.describe_box(record.pending_box_id) or localised("idle"))
+  add_detail_row(content, localised("inserter-locked-item"), has_pending_state and item_caption(record.pending_item_name) or localised("none"))
+  add_detail_row(
+    content,
+    localised("inserter-locked-price"),
+    has_pending_state and format.localised_money(record.pending_unit_price) or localised("none")
+  )
   add_detail_row(content, localised("lifetime-payout"), format.localised_money(stats and stats.lifetime_payout or 0))
   add_detail_row(content, localised("last-recipient"), stats and stats.last_recipient_id and runtime_state.player_name(stats.last_recipient_id) or localised("none"))
   add_detail_row(content, localised("last-trade"), format.localised_tick_age(game.tick, stats and stats.last_trade_tick or nil))
@@ -862,6 +943,11 @@ local function refresh_inserter_panel(player)
     type = "button",
     name = constants.gui.inserter_min_price_save,
     caption = localised("save"),
+  })
+  edit_row.add({
+    type = "button",
+    name = constants.gui.inserter_reset_pending,
+    caption = localised("inserter-reset-trading"),
   })
 
   add_wrapped_label(content, "caption_label", localised("inserter-min-price-note"))
@@ -1295,13 +1381,19 @@ function gui.refresh_main(player)
   local frame = main_frame(player)
   if frame then
     local tabs = find_descendant(frame, constants.gui.main_tabs)
+    local selected_tab_index = ui_state(player.index).selected_main_tab or 1
     if tabs and tabs.selected_tab_index then
-      ui_state(player.index).selected_main_tab = tabs.selected_tab_index
+      selected_tab_index = tabs.selected_tab_index
+      ui_state(player.index).selected_main_tab = selected_tab_index
     end
-    sync_contract_form(player)
-    refresh_market_tab(player)
-    refresh_contracts_tab(player)
-    refresh_economy_tab(player)
+    if selected_tab_index == 1 then
+      refresh_market_tab(player)
+    elseif selected_tab_index == 2 then
+      sync_contract_form(player)
+      refresh_contracts_tab(player)
+    elseif selected_tab_index == 3 then
+      refresh_economy_tab(player)
+    end
     refresh_window_balance(player)
   end
   refresh_mod_button(player)
@@ -1460,6 +1552,30 @@ function gui.show_trade_box_panel(player, entity)
   content.add({type = "label", name = TRADE_BOX_LAST_TRADE, style = "caption_label", caption = localised("last-trade-label", localised("never"))})
   content.add({type = "label", name = TRADE_BOX_TOTAL, style = "caption_label", caption = localised("lifetime-traded", format.localised_money(0))})
 
+  local lock_card = content.add({type = "frame", style = "inside_shallow_frame_with_padding", direction = "vertical"})
+  lock_card.style.horizontally_stretchable = true
+  lock_card.style.top_padding = 8
+  lock_card.style.bottom_padding = 8
+  local lock_header = lock_card.add({type = "flow", direction = "horizontal"})
+  lock_header.style.horizontally_stretchable = true
+  lock_header.add({type = "label", style = "bold_label", caption = localised("trade-box-lock-header")})
+  add_horizontal_pusher(lock_header)
+  lock_header.add({type = "label", style = "caption_label", caption = localised("trade-box-lock-live")})
+  local lock_summary = lock_card.add({type = "label", name = TRADE_BOX_LOCK_SUMMARY, style = "caption_label", caption = localised("trade-box-lock-summary-none")})
+  lock_summary.style.single_line = false
+  lock_summary.style.horizontally_stretchable = true
+  local lock_rows = lock_card.add({type = "flow", name = TRADE_BOX_LOCK_ROWS, direction = "vertical"})
+  lock_rows.style.horizontally_stretchable = true
+  lock_rows.style.vertical_spacing = 2
+  local lock_actions = lock_card.add({type = "flow", direction = "horizontal", style = "dialog_buttons_horizontal_flow"})
+  lock_actions.style.horizontally_stretchable = true
+  local reset_locks_button = lock_actions.add({
+    type = "button",
+    name = constants.gui.buy_order_reset_locks,
+    caption = localised("trade-box-lock-reset"),
+  })
+  reset_locks_button.style.horizontally_stretchable = true
+
   local primary_buttons = content.add({type = "flow", direction = "horizontal", style = "dialog_buttons_horizontal_flow"})
   primary_buttons.style.horizontally_stretchable = true
   local save_button = primary_buttons.add({type = "button", name = constants.gui.buy_order_save, caption = localised("save-order")})
@@ -1602,6 +1718,7 @@ function gui.handle_click(event)
     entities.sync_box_filters(box_record.box_id)
     box_record.tracked_item_count = entities.box_inventory(box_record.entity).get_item_count(item_name)
     entities.refresh_tags_for_box(box_record.box_id)
+    trade.mark_box_dirty(box_record.box_id)
     set_feedback(player, "trade_box_feedback", "success", localised("trade-box-feedback-saved"))
     refresh_trade_box_panel(player)
     gui.refresh_main(player)
@@ -1618,6 +1735,7 @@ function gui.handle_click(event)
       local new_status = order.status == "active" and "paused" or "active"
       orders.set_status(root().orders, order.id, new_status, game.tick)
       entities.refresh_tags_for_box(box_record.box_id)
+      trade.mark_box_dirty(box_record.box_id)
       set_feedback(player, "trade_box_feedback", "success", localised("trade-box-feedback-status", localised_status(new_status)))
       refresh_trade_box_panel(player)
       gui.refresh_main(player)
@@ -1635,11 +1753,33 @@ function gui.handle_click(event)
       orders.cancel_order(root().orders, order.id, game.tick)
       entities.sync_box_filters(box_record.box_id)
       entities.refresh_tags_for_box(box_record.box_id)
+      trade.mark_box_dirty(box_record.box_id)
       box_record.tracked_item_count = 0
       set_feedback(player, "trade_box_feedback", "success", localised("trade-box-feedback-deleted"))
       refresh_trade_box_panel(player)
       gui.refresh_main(player)
     end
+    return
+  end
+
+  if name == constants.gui.buy_order_reset_locks then
+    local box_record = current_box_record(player)
+    if not box_record then
+      set_feedback(player, "trade_box_feedback", "error", localised("trade-box-feedback-no-selection"))
+      refresh_trade_box_panel(player)
+      return
+    end
+
+    local cleared = 0
+    for _, inserter_record in ipairs(entities.find_nearby_inserter_records(box_record)) do
+      if inserter_record.pending_box_id == box_record.box_id and inserter_record.pending_item_name ~= nil then
+        entities.clear_inserter_pending(inserter_record)
+        cleared = cleared + 1
+      end
+    end
+
+    set_feedback(player, "trade_box_feedback", "success", localised("trade-box-lock-reset-feedback", tostring(cleared)))
+    refresh_trade_box_panel(player)
     return
   end
 
@@ -1672,6 +1812,20 @@ function gui.handle_click(event)
       set_feedback(player, "inserter_feedback", "success", localised("inserter-feedback-cleared"))
     end
     ui.inserter_min_price = min_unit_price and tostring(min_unit_price) or ""
+    refresh_inserter_panel(player)
+    return
+  end
+
+  if name == constants.gui.inserter_reset_pending then
+    local selected = player.selected
+    if not selected or not selected.valid or selected.type ~= "inserter" then
+      set_feedback(player, "inserter_feedback", "error", localised("inserter-feedback-no-selection"))
+      refresh_inserter_panel(player)
+      return
+    end
+
+    entities.clear_inserter_pending(selected)
+    set_feedback(player, "inserter_feedback", "success", localised("inserter-feedback-reset"))
     refresh_inserter_panel(player)
     return
   end
@@ -1806,6 +1960,7 @@ function gui.handle_selected_tab_changed(event)
     return
   end
   ui_state(event.player_index).selected_main_tab = event.element.selected_tab_index or 1
+  gui.refresh_main(game.players[event.player_index])
 end
 
 function gui.refresh_context_panels(player)

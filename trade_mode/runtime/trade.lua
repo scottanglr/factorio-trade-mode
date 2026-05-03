@@ -11,6 +11,20 @@ local util = require("trade_mode.core.util")
 
 local trade = {}
 
+local function reconcile_runtime()
+  local runtime = runtime_state.runtime()
+  runtime.dirty_trade_boxes = runtime.dirty_trade_boxes or {}
+  runtime.dirty_trade_box_ids = runtime.dirty_trade_box_ids or {}
+  runtime.reconcile_stats = runtime.reconcile_stats or {
+    processed_total = 0,
+    last_tick = nil,
+    last_processed_count = 0,
+    last_processed_box_ids = {},
+    processed_by_box_id = {},
+  }
+  return runtime
+end
+
 local function player_record(player_index)
   local runtime = runtime_state.runtime()
   runtime.players[player_index] = runtime.players[player_index] or {
@@ -233,7 +247,7 @@ end
 local function reconcile_order_box(box_record, tick)
   if not box_record.entity.valid then
     entities.unregister_trade_box(box_record.box_id)
-    return
+    return false
   end
 
   local root = runtime_state.root()
@@ -242,35 +256,45 @@ local function reconcile_order_box(box_record, tick)
     box_record.tracked_item_count = 0
     box_record.last_known_item_name = nil
     entities.release_inserter_budget(box_record)
-    return
+    return false
   end
 
   box_record.last_known_item_name = order.item_name
   entities.sync_box_filters(box_record.box_id)
-  entities.capture_inserter_candidates(box_record, order, tick)
+  local nearby_inserters = entities.capture_inserter_candidates(box_record, order, tick)
   if order.status == "active" then
-    entities.set_inserter_budget(box_record, order)
+    entities.set_inserter_budget(box_record, order, nearby_inserters)
   else
-    entities.release_inserter_budget(box_record)
+    entities.release_inserter_budget(box_record, nearby_inserters)
   end
+  local should_watch = order.status == "active" and #nearby_inserters > 0
 
   local inventory = box_inventory(box_record)
   local current_count = inventory.get_item_count(order.item_name)
   local delta = current_count - (box_record.tracked_item_count or 0)
   if delta <= 0 then
     box_record.tracked_item_count = current_count
-    return
+    return should_watch
   end
 
   local source = find_manual_source(box_record.box_id, order, tick)
   if not source then
-    source = find_automated_source(box_record, order, tick)
+    local pending = entities.find_pending_inserter_owner(box_record, order, tick, nearby_inserters)
+    if pending and pending.owner_player_index then
+      source = {
+        kind = "inserter",
+        player_index = pending.owner_player_index,
+        inserter_record = pending,
+      }
+    else
+      source = find_automated_source(box_record, order, tick)
+    end
   end
 
   if not source then
     refund_unknown_source(box_record, order.item_name, delta)
     box_record.tracked_item_count = inventory.get_item_count(order.item_name)
-    return
+    return should_watch
   end
 
   local settled_unit_price = settlement_unit_price(source, order)
@@ -290,7 +314,7 @@ local function reconcile_order_box(box_record, tick)
       refund_excess(box_record, source, order.item_name, delta)
       entities.clear_inserter_pending(source.inserter_record)
       box_record.tracked_item_count = inventory.get_item_count(order.item_name)
-      return
+      return should_watch
     end
   end
 
@@ -305,7 +329,7 @@ local function reconcile_order_box(box_record, tick)
       entities.clear_inserter_pending(source.inserter_record)
     end
     box_record.tracked_item_count = inventory.get_item_count(order.item_name)
-    return
+    return should_watch
   end
 
   local was_first_fill = not order.first_fill_notified and (order.total_units_traded or 0) <= 0
@@ -364,6 +388,59 @@ local function reconcile_order_box(box_record, tick)
   end
 
   box_record.tracked_item_count = inventory.get_item_count(order.item_name)
+  return should_watch
+end
+
+function trade.mark_box_dirty(box_or_id)
+  local box_id = util.id_key(box_or_id)
+  local runtime = reconcile_runtime()
+  if not runtime.trade_boxes[box_id] then
+    return false
+  end
+  if runtime.dirty_trade_box_ids[box_id] then
+    return true
+  end
+
+  runtime.dirty_trade_box_ids[box_id] = true
+  runtime.dirty_trade_boxes[#runtime.dirty_trade_boxes + 1] = box_id
+  return true
+end
+
+function trade.mark_all_trade_boxes_dirty()
+  for box_id in pairs(runtime_state.runtime().trade_boxes) do
+    trade.mark_box_dirty(box_id)
+  end
+end
+
+function trade.mark_nearby_trade_boxes_dirty(inserter)
+  for _, box_record in ipairs(entities.find_trade_box_records_near_inserter(inserter)) do
+    trade.mark_box_dirty(box_record.box_id)
+  end
+end
+
+function trade.mark_orders_for_wallet_dirty(wallet_id)
+  for _, order in ipairs(orders.list_current(runtime_state.root().orders)) do
+    if order.status == "active" and runtime_state.order_wallet_id(order) == wallet_id then
+      trade.mark_box_dirty(order.box_id)
+    end
+  end
+end
+
+function trade.reset_reconcile_stats()
+  local runtime = reconcile_runtime()
+  runtime.reconcile_stats = {
+    processed_total = 0,
+    last_tick = nil,
+    last_processed_count = 0,
+    last_processed_box_ids = {},
+    processed_by_box_id = {},
+  }
+end
+
+function trade.clear_reconcile_queue()
+  local runtime = reconcile_runtime()
+  runtime.dirty_trade_boxes = {}
+  runtime.dirty_trade_box_ids = {}
 end
 
 function trade.note_inventory_change(player_index, tick)
@@ -393,6 +470,7 @@ function trade.note_manual_insertion(player_index, box_entity, item_name, quanti
       tick = tick,
     }
   )
+  trade.mark_box_dirty(box_entity.unit_number)
 end
 
 function trade.handle_player_drop_into_entity(event)
@@ -433,12 +511,43 @@ function trade.handle_player_fast_transfer(event)
 end
 
 function trade.reconcile_all_boxes(tick)
-  local runtime = runtime_state.runtime()
-  for _, box_record in pairs(runtime.trade_boxes) do
-    reconcile_order_box(box_record, tick)
+  trade.mark_all_trade_boxes_dirty()
+  return trade.process_reconcile_queue(tick)
+end
+
+function trade.process_reconcile_queue(tick)
+  local runtime = reconcile_runtime()
+  local queue = runtime.dirty_trade_boxes
+  runtime.dirty_trade_boxes = {}
+  runtime.dirty_trade_box_ids = {}
+
+  local processed_ids = {}
+  for _, box_id in ipairs(queue) do
+    local box_record = runtime.trade_boxes[box_id]
+    if box_record then
+      processed_ids[#processed_ids + 1] = box_id
+      local should_watch = reconcile_order_box(box_record, tick)
+      if should_watch then
+        trade.mark_box_dirty(box_id)
+      end
+    end
   end
-  notify_missing_box_for_pending_inserters(tick)
-  notify_price_below_minimum_for_pending_inserters(tick)
+
+  runtime.reconcile_stats.processed_total = (runtime.reconcile_stats.processed_total or 0) + #processed_ids
+  runtime.reconcile_stats.last_tick = tick
+  runtime.reconcile_stats.last_processed_count = #processed_ids
+  runtime.reconcile_stats.last_processed_box_ids = processed_ids
+  runtime.reconcile_stats.processed_by_box_id = runtime.reconcile_stats.processed_by_box_id or {}
+  for _, box_id in ipairs(processed_ids) do
+    runtime.reconcile_stats.processed_by_box_id[box_id] = (runtime.reconcile_stats.processed_by_box_id[box_id] or 0) + 1
+  end
+
+  if tick % constants.ticks.second == 0 then
+    notify_missing_box_for_pending_inserters(tick)
+    notify_price_below_minimum_for_pending_inserters(tick)
+  end
+
+  return #processed_ids
 end
 
 return trade

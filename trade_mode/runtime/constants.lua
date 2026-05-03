@@ -35,6 +35,7 @@ local constants = {
     buy_order_close = "trade_mode_buy_order_close",
     buy_order_toggle = "trade_mode_buy_order_toggle",
     buy_order_delete = "trade_mode_buy_order_delete",
+    buy_order_reset_locks = "trade_mode_buy_order_reset_locks",
     trade_box_root = "trade_mode_trade_box_root",
     contract_create = "trade_mode_contract_create",
     contract_assign = "trade_mode_contract_assign",
@@ -50,6 +51,7 @@ local constants = {
     inserter_panel = "trade_mode_inserter_panel",
     inserter_min_price = "trade_mode_inserter_min_price",
     inserter_min_price_save = "trade_mode_inserter_min_price_save",
+    inserter_reset_pending = "trade_mode_inserter_reset_pending",
     inserter_feedback = "trade_mode_inserter_feedback",
   },
 

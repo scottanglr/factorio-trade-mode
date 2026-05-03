@@ -40,6 +40,7 @@ local function ensure_box_record(entity)
       entity = entity,
       tracked_item_count = 0,
       last_known_item_name = nil,
+      synced_filter_item_name = nil,
     }
     runtime.trade_boxes[key] = record
   end
@@ -215,6 +216,10 @@ end
 
 function entities.unregister_trade_box(entity_or_id)
   local key = box_key(entity_or_id)
+  local record = runtime_state.runtime().trade_boxes[key]
+  if record then
+    entities.release_inserter_budget(record)
+  end
   local order = orders.get_by_box_id(runtime_state.root().orders, key)
   if order and order.status ~= "cancelled" then
     orders.cancel_order(runtime_state.root().orders, order.id, game.tick)
@@ -301,6 +306,37 @@ function entities.find_nearby_inserter_records(box_record)
   return results
 end
 
+function entities.find_trade_box_records_near_inserter(inserter)
+  if not is_inserter(inserter) then
+    return {}
+  end
+
+  local results = {}
+  local area = {
+    {inserter.position.x - 2, inserter.position.y - 2},
+    {inserter.position.x + 2, inserter.position.y + 2},
+  }
+  local found = inserter.surface.find_entities_filtered({area = area, name = constants.entity_name})
+  for _, box in ipairs(found) do
+    local targets_box = inserter.drop_target == box
+    local drop_position = inserter.drop_position
+    if not targets_box then
+      targets_box =
+        math.abs(drop_position.x - box.position.x) <= 0.6 and
+        math.abs(drop_position.y - box.position.y) <= 0.6
+    end
+
+    if targets_box then
+      results[#results + 1] = ensure_box_record(box)
+    end
+  end
+
+  table.sort(results, function(left, right)
+    return left.box_id < right.box_id
+  end)
+  return results
+end
+
 function entities.capture_inserter_candidates(box_record, order, tick)
   local candidates = entities.find_nearby_inserter_records(box_record)
   for _, inserter_record in ipairs(candidates) do
@@ -325,8 +361,8 @@ function entities.capture_inserter_candidates(box_record, order, tick)
   return candidates
 end
 
-function entities.find_pending_inserter_owner(box_record, order, tick)
-  local candidates = entities.find_nearby_inserter_records(box_record)
+function entities.find_pending_inserter_owner(box_record, order, tick, candidates)
+  candidates = candidates or entities.find_nearby_inserter_records(box_record)
   local chosen = nil
   for _, record in ipairs(candidates) do
     if
@@ -342,10 +378,10 @@ function entities.find_pending_inserter_owner(box_record, order, tick)
   return chosen
 end
 
-function entities.set_inserter_budget(box_record, order)
+function entities.set_inserter_budget(box_record, order, nearby)
   local buyer_wallet_id = runtime_state.order_wallet_id(order) or order.buyer_id
   local buyer_balance = ledger.get_balance(runtime_state.root().ledger, buyer_wallet_id)
-  local nearby = entities.find_nearby_inserter_records(box_record)
+  nearby = nearby or entities.find_nearby_inserter_records(box_record)
   local affordable_units = math.floor(buyer_balance / order.unit_price)
 
   for _, inserter_record in ipairs(nearby) do
@@ -380,8 +416,8 @@ function entities.set_inserter_budget(box_record, order)
   end
 end
 
-function entities.release_inserter_budget(box_record)
-  for _, inserter_record in ipairs(entities.find_nearby_inserter_records(box_record)) do
+function entities.release_inserter_budget(box_record, nearby)
+  for _, inserter_record in ipairs(nearby or entities.find_nearby_inserter_records(box_record)) do
     local inserter = inserter_record.entity
     if inserter.valid then
       inserter.disabled_by_script = false
@@ -404,11 +440,19 @@ function entities.sync_box_filters(box_id)
 
   local order = orders.get_by_box_id(root.orders, box_id)
   local item_name = order and order.item_name or nil
+  if box_record.synced_filter_item_name == item_name then
+    return
+  end
+
+  local all_slots_synced = true
   for slot = 1, #inventory do
     if item_name == nil or inventory.can_set_filter(slot, item_name) then
       inventory.set_filter(slot, item_name)
+    else
+      all_slots_synced = false
     end
   end
+  box_record.synced_filter_item_name = all_slots_synced and item_name or nil
 end
 
 function entities.describe_box(box_id)

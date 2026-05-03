@@ -23,6 +23,15 @@ local function ensure_runtime(runtime_state)
   runtime_state.trade_boxes = runtime_state.trade_boxes or {}
   runtime_state.inserters = runtime_state.inserters or {}
   runtime_state.manual_insertions = runtime_state.manual_insertions or {}
+  runtime_state.dirty_trade_boxes = runtime_state.dirty_trade_boxes or {}
+  runtime_state.dirty_trade_box_ids = runtime_state.dirty_trade_box_ids or {}
+  runtime_state.reconcile_stats = runtime_state.reconcile_stats or {
+    processed_total = 0,
+    last_tick = nil,
+    last_processed_count = 0,
+    last_processed_box_ids = {},
+    processed_by_box_id = {},
+  }
   runtime_state.market_tags = runtime_state.market_tags or {}
   runtime_state.delivery_notification_cooldowns = runtime_state.delivery_notification_cooldowns or {}
   runtime_state.player_ui = runtime_state.player_ui or {}
@@ -52,7 +61,7 @@ local function force_wallet_id(force_name)
   return FORCE_WALLET_PREFIX .. force_name
 end
 
-function state.root()
+local function normalize_root()
   storage.trade_mode = storage.trade_mode or {}
   storage.trade_mode.version = constants.storage_version
   storage.trade_mode.ledger = ledger.normalize(storage.trade_mode.ledger or {})
@@ -66,6 +75,17 @@ function state.root()
   end
   storage.trade_mode.inserter_stats = inserter_stats.normalize(storage.trade_mode.inserter_stats or {})
   storage.trade_mode.runtime = ensure_runtime(storage.trade_mode.runtime or {})
+  return storage.trade_mode
+end
+
+function state.initialize()
+  return normalize_root()
+end
+
+function state.root()
+  if not storage.trade_mode then
+    return normalize_root()
+  end
   return storage.trade_mode
 end
 

@@ -846,6 +846,413 @@ local function check_price_lock_and_floor_case()
   end
 end
 
+local function reconcile_stats()
+  return remote_call("reconcile_stats")
+end
+
+local function reset_reconcile_stats(clear_queue)
+  return remote_call("test_reset_reconcile_stats", clear_queue == true)
+end
+
+local function processed_count_for_box(stats, box_id)
+  local by_box = stats and stats.stats and stats.stats.processed_by_box_id or {}
+  return by_box[box_id] or 0
+end
+
+local function setup_event_idle_boxes_case()
+  clear_area({{88, -4}, {100, 4}})
+  create_trade_box({90, 0})
+  create_trade_box({92, 0})
+  create_trade_box({94, 0})
+  reset_reconcile_stats(true)
+  ensure_state().checkpoints["event_idle"] = {
+    due_tick = game.tick + 5,
+  }
+end
+
+local function check_event_idle_boxes_case()
+  local checkpoint = ensure_state().checkpoints["event_idle"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  local stats = reconcile_stats()
+  add_result(
+    "Event queue: idle trade boxes stay untouched",
+    stats.stats.processed_total == 0 and stats.queue_size == 0,
+    "Trade boxes with no order and no dirty event should not be reconciled by a global per-tick sweep.",
+    {
+      "Create three tracked trade boxes without orders.",
+      "Clear the test queue and reconciliation counters.",
+      "Wait several ticks and confirm no box reconciliation ran.",
+    },
+    {
+      processed_total = stats.stats.processed_total,
+      queue_size = stats.queue_size,
+      last_processed_count = stats.stats.last_processed_count,
+    }
+  )
+  ensure_state().checkpoints["event_idle"] = nil
+  ensure_state().event_idle_done = true
+end
+
+local function setup_event_order_queue_case()
+  clear_area({{102, -4}, {116, 4}})
+  local first = create_trade_box({104, 0})
+  local target = create_trade_box({108, 0})
+  local third = create_trade_box({112, 0})
+  reset_reconcile_stats(true)
+  local created = remote_call("create_order", target.unit_number, 42, "iron-ore", 7)
+  ensure_state().checkpoints["event_order_queue"] = {
+    due_tick = game.tick + 5,
+    created_ok = created.ok,
+    first_box_id = util.id_key(first.unit_number),
+    target_box_id = util.id_key(target.unit_number),
+    third_box_id = util.id_key(third.unit_number),
+  }
+end
+
+local function check_event_order_queue_case()
+  local checkpoint = ensure_state().checkpoints["event_order_queue"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  local stats = reconcile_stats()
+  local target_count = processed_count_for_box(stats, checkpoint.target_box_id)
+  local first_count = processed_count_for_box(stats, checkpoint.first_box_id)
+  local third_count = processed_count_for_box(stats, checkpoint.third_box_id)
+  add_result(
+    "Event queue: creating an order dirties only that box",
+    checkpoint.created_ok and target_count == 1 and first_count == 0 and third_count == 0 and stats.queue_size == 0,
+    "Creating a buy order should reconcile the target trade box once without scanning unrelated boxes.",
+    {
+      "Create three tracked trade boxes.",
+      "Clear the dirty queue and counters.",
+      "Create an order on the middle box and verify only that box is processed.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      target_count = target_count,
+      first_count = first_count,
+      third_count = third_count,
+      queue_size = stats.queue_size,
+      processed_total = stats.stats.processed_total,
+    }
+  )
+  ensure_state().checkpoints["event_order_queue"] = nil
+  ensure_state().event_order_queue_done = true
+end
+
+local function setup_event_active_watch_pause_case()
+  clear_area({{118, -4}, {128, 4}})
+  remote_call("credit_player", 43, 100)
+  local source = create_container("steel-chest", {120, 0})
+  local box = create_trade_box({122, 0})
+  local inserter = create_burner_inserter({121, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local created = remote_call("create_order", box.unit_number, 43, "iron-ore", 10)
+  reset_reconcile_stats(false)
+  ensure_state().checkpoints["event_watch_pause"] = {
+    stage = "watching",
+    due_tick = game.tick + 8,
+    source = source,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+  }
+end
+
+local function check_event_active_watch_pause_case()
+  local checkpoint = ensure_state().checkpoints["event_watch_pause"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  if checkpoint.stage == "watching" then
+    local stats = reconcile_stats()
+    checkpoint.watch_count = processed_count_for_box(stats, checkpoint.box_id)
+    checkpoint.watch_queue_size = stats.queue_size
+    local paused = remote_call("update_order_status", checkpoint.box.unit_number, "paused")
+    checkpoint.paused_ok = paused.ok
+    checkpoint.stage = "paused"
+    checkpoint.due_tick = game.tick + 5
+    reset_reconcile_stats(false)
+    return
+  end
+
+  local stats = reconcile_stats()
+  local paused_count = processed_count_for_box(stats, checkpoint.box_id)
+  add_result(
+    "Event queue: active inserter watches stop when an order pauses",
+    checkpoint.created_ok
+      and checkpoint.paused_ok
+      and checkpoint.watch_count >= 3
+      and paused_count <= 1
+      and stats.queue_size == 0,
+    "A box with nearby automation may be watched while active, but pausing the order should stop the repeating reconciliation.",
+    {
+      "Create an active order with a nearby inserter but no items to move.",
+      "Confirm the box is watched for several ticks.",
+      "Pause the order and verify the watch does not keep re-queuing.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      paused_ok = checkpoint.paused_ok,
+      watch_count = checkpoint.watch_count,
+      paused_count = paused_count,
+      queue_size = stats.queue_size,
+      watch_queue_size = checkpoint.watch_queue_size,
+      inserter_active = checkpoint.inserter.active,
+      source_count = checkpoint.source.get_inventory(defines.inventory.chest).get_item_count("iron-ore"),
+    }
+  )
+  ensure_state().checkpoints["event_watch_pause"] = nil
+  ensure_state().event_watch_pause_done = true
+end
+
+local function setup_event_credit_budget_case()
+  clear_area({{130, -4}, {140, 4}})
+  local box = create_trade_box({134, 0})
+  local inserter = create_burner_inserter({133, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local created = remote_call("create_order", box.unit_number, 44, "iron-ore", 10)
+  reset_reconcile_stats(false)
+  ensure_state().checkpoints["event_credit_budget"] = {
+    stage = "wait_disabled",
+    due_tick = game.tick + 8,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+  }
+end
+
+local function check_event_credit_budget_case()
+  local checkpoint = ensure_state().checkpoints["event_credit_budget"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  if checkpoint.stage == "wait_disabled" then
+    checkpoint.disabled_before_credit = checkpoint.inserter.disabled_by_script
+    reset_reconcile_stats(false)
+    remote_call("credit_player", 44, 50)
+    checkpoint.stage = "wait_enabled"
+    checkpoint.due_tick = game.tick + 5
+    return
+  end
+
+  local stats = reconcile_stats()
+  local processed_after_credit = processed_count_for_box(stats, checkpoint.box_id)
+  add_result(
+    "Event queue: wallet credit wakes order budgets",
+    checkpoint.created_ok
+      and checkpoint.disabled_before_credit == true
+      and checkpoint.inserter.disabled_by_script == false
+      and processed_after_credit >= 1,
+    "Crediting a buyer wallet should dirty that buyer's active orders so nearby inserters are re-budgeted without a global scan.",
+    {
+      "Create an order with no buyer funds and a nearby inserter.",
+      "Verify the inserter is script-disabled by the budget pass.",
+      "Credit the buyer and confirm the target box is reconciled and the inserter re-enables.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      disabled_before_credit = checkpoint.disabled_before_credit,
+      disabled_after_credit = checkpoint.inserter.disabled_by_script,
+      processed_after_credit = processed_after_credit,
+      queue_size = stats.queue_size,
+    }
+  )
+  ensure_state().checkpoints["event_credit_budget"] = nil
+  remote_call("update_order_status", checkpoint.box.unit_number, "paused")
+  ensure_state().event_credit_budget_done = true
+end
+
+local function setup_event_cancel_releases_budget_case()
+  clear_area({{152, -4}, {162, 4}})
+  local box = create_trade_box({156, 0})
+  local inserter = create_burner_inserter({155, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local created = remote_call("create_order", box.unit_number, 46, "iron-ore", 10)
+  ensure_state().checkpoints["event_cancel_release"] = {
+    stage = "wait_disabled",
+    due_tick = game.tick + 8,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+  }
+end
+
+local function check_event_cancel_releases_budget_case()
+  local checkpoint = ensure_state().checkpoints["event_cancel_release"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  if checkpoint.stage == "wait_disabled" then
+    checkpoint.disabled_before_cancel = checkpoint.inserter.disabled_by_script
+    checkpoint.stack_override_before_cancel = checkpoint.inserter.inserter_stack_size_override
+    local cancelled = remote_call("update_order_status", checkpoint.box.unit_number, "cancelled")
+    checkpoint.cancelled_ok = cancelled.ok
+    checkpoint.stage = "wait_released"
+    checkpoint.due_tick = game.tick + 5
+    return
+  end
+
+  add_result(
+    "Event queue: cancelling an order releases inserter budget",
+    checkpoint.created_ok
+      and checkpoint.cancelled_ok
+      and checkpoint.disabled_before_cancel == true
+      and checkpoint.inserter.disabled_by_script == false
+      and checkpoint.inserter.inserter_stack_size_override == 0,
+    "Cancelling an unfunded order should queue the box once more so nearby inserters are returned to normal control.",
+    {
+      "Create an unfunded order with a nearby inserter.",
+      "Wait for the budget pass to disable the inserter.",
+      "Cancel the order and verify the queued no-order pass releases the inserter.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      cancelled_ok = checkpoint.cancelled_ok,
+      disabled_before_cancel = checkpoint.disabled_before_cancel,
+      stack_override_before_cancel = checkpoint.stack_override_before_cancel,
+      disabled_after_cancel = checkpoint.inserter.disabled_by_script,
+      stack_override_after_cancel = checkpoint.inserter.inserter_stack_size_override,
+    }
+  )
+  ensure_state().checkpoints["event_cancel_release"] = nil
+  ensure_state().event_cancel_release_done = true
+end
+
+local function setup_event_destroy_releases_budget_case()
+  clear_area({{164, -4}, {174, 4}})
+  local box = create_trade_box({168, 0})
+  local inserter = create_burner_inserter({167, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local created = remote_call("create_order", box.unit_number, 47, "iron-ore", 10)
+  ensure_state().checkpoints["event_destroy_release"] = {
+    stage = "wait_disabled",
+    due_tick = game.tick + 8,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+  }
+end
+
+local function check_event_destroy_releases_budget_case()
+  local checkpoint = ensure_state().checkpoints["event_destroy_release"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  if checkpoint.stage == "wait_disabled" then
+    checkpoint.disabled_before_destroy = checkpoint.inserter.disabled_by_script
+    checkpoint.stack_override_before_destroy = checkpoint.inserter.inserter_stack_size_override
+    checkpoint.box.destroy({raise_destroy = true})
+    checkpoint.stage = "wait_released"
+    checkpoint.due_tick = game.tick + 2
+    return
+  end
+
+  local disabled_after_destroy = "invalid"
+  local stack_override_after_destroy = "invalid"
+  if checkpoint.inserter.valid then
+    disabled_after_destroy = checkpoint.inserter.disabled_by_script
+    stack_override_after_destroy = checkpoint.inserter.inserter_stack_size_override
+  end
+
+  add_result(
+    "Event queue: destroying a trade box releases inserter budget",
+    checkpoint.created_ok
+      and checkpoint.disabled_before_destroy == true
+      and checkpoint.inserter.valid
+      and checkpoint.inserter.disabled_by_script == false
+      and checkpoint.inserter.inserter_stack_size_override == 0,
+    "Removing a trade box should immediately release any script-disabled nearby inserters before the box record disappears.",
+    {
+      "Create an unfunded order with a nearby inserter.",
+      "Wait for the budget pass to disable the inserter.",
+      "Destroy the trade box with raise_destroy and verify the inserter is released.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      disabled_before_destroy = checkpoint.disabled_before_destroy,
+      stack_override_before_destroy = checkpoint.stack_override_before_destroy,
+      inserter_valid = checkpoint.inserter.valid,
+      disabled_after_destroy = disabled_after_destroy,
+      stack_override_after_destroy = stack_override_after_destroy,
+    }
+  )
+  ensure_state().checkpoints["event_destroy_release"] = nil
+  ensure_state().event_queue_cases_done = true
+end
+
+local function run_event_manual_dirty_settlement_case()
+  clear_area({{142, -4}, {150, 4}})
+  local before = snapshot()
+  local seller_before = before.balances[tostring(synthetic_seller_id)] or 0
+  remote_call("credit_player", 45, 50)
+  local box = create_trade_box({146, 0})
+  local box_id = util.id_key(box.unit_number)
+  local created = remote_call("create_order", box.unit_number, 45, "iron-ore", 5)
+  reset_reconcile_stats(true)
+
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 2})
+  local manual_note = remote_call("test_note_manual_insertion", box.unit_number, synthetic_seller_id, "iron-ore", 2)
+  ensure_state().checkpoints["event_manual_dirty"] = {
+    due_tick = game.tick + 5,
+    seller_before = seller_before,
+    box = box,
+    box_id = box_id,
+    created_ok = created.ok,
+    manual_note_ok = manual_note.ok,
+    manual_note_error = manual_note.error,
+  }
+end
+
+local function check_event_manual_dirty_settlement_case()
+  local checkpoint = ensure_state().checkpoints["event_manual_dirty"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  local after = snapshot()
+  local stats = reconcile_stats()
+  local seller_after = after.balances[tostring(synthetic_seller_id)] or 0
+  local buyer_after = after.balances["45"] or 0
+  local live_order = find_order_row(after.orders, checkpoint.box_id)
+  local processed = processed_count_for_box(stats, checkpoint.box_id)
+  add_result(
+    "Event queue: manual insertion settles without reconcile_now",
+    checkpoint.created_ok
+      and checkpoint.manual_note_ok
+      and processed >= 1
+      and seller_after - checkpoint.seller_before == 10
+      and buyer_after == 40
+      and (live_order and live_order.total_traded == 10 and live_order.total_units_traded == 2 or false),
+    "A manual insert should dirty its box and settle on the queued reconciliation path without explicitly reconciling all boxes.",
+    {
+      "Create a funded order.",
+      "Insert two items and record the manual-insertion hint.",
+      "Wait for the dirty queue to process and verify settlement.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      manual_note_ok = checkpoint.manual_note_ok,
+      manual_note_error = checkpoint.manual_note_error,
+      processed = processed,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+  ensure_state().checkpoints["event_manual_dirty"] = nil
+  ensure_state().event_manual_dirty_done = true
+end
+
 local function write_report()
   local test_state = ensure_state()
   local pure = test_state.pure_result
@@ -888,6 +1295,47 @@ script.on_event(defines.events.on_tick, function(event)
     run_ui_open_case()
     run_manual_trade_case()
     run_manual_overflow_case()
+    setup_event_idle_boxes_case()
+  end
+
+  check_automated_trade_case()
+  check_insufficient_funds_case()
+  check_automated_overflow_case()
+  check_price_lock_and_floor_case()
+  check_event_idle_boxes_case()
+  check_event_order_queue_case()
+  check_event_active_watch_pause_case()
+  check_event_credit_budget_case()
+  check_event_cancel_releases_budget_case()
+  check_event_destroy_releases_budget_case()
+  check_event_manual_dirty_settlement_case()
+
+  if test_state.started and test_state.event_idle_done and not test_state.event_order_queue_started then
+    setup_event_order_queue_case()
+    test_state.event_order_queue_started = true
+  end
+
+  if test_state.started and test_state.event_order_queue_done and not test_state.event_watch_pause_started then
+    setup_event_active_watch_pause_case()
+    test_state.event_watch_pause_started = true
+  end
+
+  if test_state.started and test_state.event_watch_pause_done and not test_state.event_credit_budget_started then
+    setup_event_credit_budget_case()
+    test_state.event_credit_budget_started = true
+  end
+
+  if test_state.started and test_state.event_credit_budget_done and not test_state.event_cancel_release_started then
+    setup_event_cancel_releases_budget_case()
+    test_state.event_cancel_release_started = true
+  end
+
+  if test_state.started and test_state.event_cancel_release_done and not test_state.event_destroy_release_started then
+    setup_event_destroy_releases_budget_case()
+    test_state.event_destroy_release_started = true
+  end
+
+  if test_state.started and test_state.event_queue_cases_done and not test_state.core_scenarios_started then
     setup_automated_trade_case("scenario_b", 10, 20, 100, 3)
     setup_automated_trade_case("scenario_c", 24, 21, 0, 1)
     setup_automated_overflow_case()
@@ -895,15 +1343,11 @@ script.on_event(defines.events.on_tick, function(event)
     run_script_destroy_cleanup_case()
     run_team_wallet_cross_force_trade_case()
     run_player_force_individual_wallet_case()
+    test_state.core_scenarios_started = true
   end
 
-  check_automated_trade_case()
-  check_insufficient_funds_case()
-  check_automated_overflow_case()
-  check_price_lock_and_floor_case()
-
   if
-    test_state.started and
+    test_state.core_scenarios_started and
     not test_state.price_lock_case_started and
     not test_state.checkpoints["scenario_b"] and
     not test_state.checkpoints["scenario_c"] and
@@ -914,7 +1358,7 @@ script.on_event(defines.events.on_tick, function(event)
   end
 
   if
-    test_state.started and
+    test_state.core_scenarios_started and
     not test_state.contract_case_done and
     test_state.price_lock_case_done and
     not test_state.checkpoints["scenario_k"]
@@ -923,7 +1367,23 @@ script.on_event(defines.events.on_tick, function(event)
     test_state.contract_case_done = true
   end
 
-  if test_state.started and test_state.contract_case_done and not test_state.finished and event.tick >= 620 then
+  if
+    test_state.core_scenarios_started and
+    test_state.contract_case_done and
+    not test_state.event_manual_dirty_started and
+    not test_state.checkpoints["event_manual_dirty"]
+  then
+    run_event_manual_dirty_settlement_case()
+    test_state.event_manual_dirty_started = true
+  end
+
+  if
+    test_state.core_scenarios_started and
+    test_state.contract_case_done and
+    test_state.event_manual_dirty_done and
+    not test_state.finished and
+    event.tick >= 640
+  then
     write_report()
   end
 end)
