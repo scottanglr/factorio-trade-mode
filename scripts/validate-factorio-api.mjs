@@ -11,6 +11,7 @@ const apiDocsRoot = process.env.FACTORIO_API_DOCS
   : path.join(repoRoot, "factorio-game", "doc-html");
 const runtimeApiPath = path.join(apiDocsRoot, "runtime-api.json");
 const prototypeApiPath = path.join(apiDocsRoot, "prototype-api.json");
+const checkBaseAssets = process.env.FACTORIO_CHECK_BASE_ASSETS !== "false";
 
 const excludedNames = new Set([
   ".git",
@@ -178,14 +179,16 @@ async function main() {
       }
     }
 
-    for (const icon of collectStringMatches(source, /"(__base__\/[^"]+)"/g)) {
-      const resolvedPath = path.join(repoRoot, icon.value.replace("__base__/", "factorio-game/data/base/"));
-      try {
-        await fs.access(resolvedPath);
-      } catch {
-        issues.push(
-          formatIssue(filePath, icon.line, `Missing base asset "${icon.value}".`),
-        );
+    if (checkBaseAssets) {
+      for (const icon of collectStringMatches(source, /"(__base__\/[^"]+)"/g)) {
+        const resolvedPath = path.join(repoRoot, icon.value.replace("__base__/", "factorio-game/data/base/"));
+        try {
+          await fs.access(resolvedPath);
+        } catch {
+          issues.push(
+            formatIssue(filePath, icon.line, `Missing base asset "${icon.value}".`),
+          );
+        }
       }
     }
   }
@@ -200,6 +203,9 @@ async function main() {
   }
 
   console.log(`Validated Factorio API usage across ${luaFiles.length} Lua files.`);
+  if (!checkBaseAssets) {
+    console.log("Skipped checks for sprite files from a local Factorio install.");
+  }
 }
 
 main().catch((error) => {

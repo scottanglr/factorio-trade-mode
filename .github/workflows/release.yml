@@ -101,6 +101,7 @@ jobs:
       - name: Check Lua syntax and Factorio API usage
         env:
           FACTORIO_API_DOCS: ${{ runner.temp }}/factorio-api
+          FACTORIO_CHECK_BASE_ASSETS: 'false'
         run: npm run test:lua
 
       - name: Test vanilla, Space Age, and the bundled mod
