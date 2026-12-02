@@ -118,7 +118,7 @@ function ubi.compute_gold_per_second(config, recent_raw_ore_per_minute)
   local base_income = config.base_income or 0
   local income_scale = config.income_scale or 0
   local income_exponent = config.income_exponent or 1
-  return base_income + income_scale * (recent_raw_ore_per_minute ^ income_exponent)
+  return base_income + income_scale * (math.max(0, recent_raw_ore_per_minute) ^ income_exponent)
 end
 
 function ubi.compute_team_gold_per_second(config, recent_raw_ore_per_minute, player_count)
@@ -168,6 +168,7 @@ function ubi.plan_distribution(state, config, recent_raw_ore_per_minute, player_
   local player_count = #player_ids
   local raw_gold_per_second, ore_per_player_per_minute, per_player_gold_per_second =
     ubi.compute_team_gold_per_second(config, recent_raw_ore_per_minute, player_count)
+  if state.fractional_bank ~= state.fractional_bank or math.abs(state.fractional_bank) == math.huge then state.fractional_bank = 0 end
   state.fractional_bank = state.fractional_bank + raw_gold_per_second
   local creditable_amount = math.floor(state.fractional_bank)
   state.fractional_bank = state.fractional_bank - creditable_amount

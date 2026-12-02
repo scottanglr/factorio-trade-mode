@@ -41,6 +41,21 @@ local GRAPH_WINDOW_SECONDS = constants.metrics.graph_window_seconds
 local GRAPH_BUCKET_COUNT = constants.metrics.graph_bucket_count
 local GRAPH_BUCKET_SECONDS = math.max(1, math.floor(GRAPH_WINDOW_SECONDS / GRAPH_BUCKET_COUNT))
 local GRAPH_WINDOW_MINUTES = math.max(1, math.floor(GRAPH_WINDOW_SECONDS / constants.ticks.second))
+local ECONOMY_LAYOUT = {
+  headline_graph_stack_direction = "vertical",
+  headline_graph_width = 720,
+  headline_graph_height = 170,
+  player_graph_width = 720,
+  player_graph_height = 170,
+}
+local INSERTER_PANEL_LAYOUT = {
+  minimal_width = 340,
+  anchor = {
+    gui = defines.relative_gui_type.inserter_gui,
+    position = defines.relative_gui_position.right,
+    type = "inserter",
+  },
+}
 
 local function root()
   return runtime_state.root()
@@ -81,6 +96,7 @@ local function ui_state(player_index)
     selected_main_tab = 1,
     selected_inserter_id = nil,
     inserter_min_price = "",
+    inserter_debug_visible = false,
     inserter_feedback = nil,
   }
   return runtime.player_ui[player_index]
@@ -144,7 +160,7 @@ end
 
 local function parse_numeric_text(text)
   local number = tonumber(text)
-  if not number or number <= 0 or number ~= math.floor(number) then
+  if not number or number >= math.huge or number <= 0 or number ~= math.floor(number) then
     return nil
   end
   return number
@@ -207,6 +223,24 @@ local function inserter_panel(player)
   return player.gui.relative[constants.gui.inserter_panel] or player.gui.left[constants.gui.inserter_panel]
 end
 
+local function current_inserter_entity(player)
+  if not player or not player.valid then
+    return nil
+  end
+
+  local opened = player.opened
+  if opened and opened.valid and opened.object_name == "LuaEntity" and opened.type == "inserter" then
+    return opened
+  end
+
+  local selected = player.selected
+  if selected and selected.valid and selected.type == "inserter" then
+    return selected
+  end
+
+  return nil
+end
+
 local function main_frame(player)
   return player.gui.screen[constants.gui.screen_root]
 end
@@ -220,11 +254,7 @@ local function destroy_legacy_mod_button(player)
   if flow and flow.valid then
     destroy_if_present(flow, constants.gui.mod_button)
     destroy_if_present(flow, LEGACY_CONTROLLER_ROOT)
-    if #flow.children == 0 then
-      flow.destroy()
-    end
   end
-  destroy_if_present_anywhere(player, constants.gui.mod_button)
   destroy_if_present_anywhere(player, LEGACY_CONTROLLER_ROOT)
 end
 
@@ -286,31 +316,49 @@ local function player_balance(player)
 end
 
 local function balance_caption(player)
-  return localised("balance-label", format.localised_money(player_balance(player)))
+  return format.localised_money(player_balance(player))
 end
 
 local function hud_panel(player)
+  local flow = mod_gui.get_button_flow(player)
+  if flow and flow.valid and flow[constants.gui.hud_root] then
+    return flow[constants.gui.hud_root]
+  end
   return player.gui.relative[constants.gui.hud_root] or player.gui.left[constants.gui.hud_root]
+end
+
+local function hud_panel_is_complete(panel)
+  return
+    panel and
+    panel.valid and
+    find_descendant(panel, constants.gui.mod_button) ~= nil and
+    find_descendant(panel, constants.gui.hud_balance) ~= nil
+end
+
+function gui.has_hud(player)
+  return hud_panel_is_complete(hud_panel(player))
 end
 
 local function ensure_hud_panel(player)
   local panel = hud_panel(player)
-  if panel and panel.valid then
+  if hud_panel_is_complete(panel) then
     return panel
   end
+  if panel and panel.valid then
+    -- Older builds could leave behind a partially-created HUD root after a GUI
+    -- error during player creation. Rebuild the container so the button and
+    -- balance label come back without requiring the player to recreate the save.
+    panel.destroy()
+  end
 
-  panel = player.gui.relative.add({
-    type = "frame",
+  local flow = mod_gui.get_button_flow(player)
+  panel = flow.add({
+    type = "flow",
     name = constants.gui.hud_root,
-    style = "inside_shallow_frame_with_padding",
-    direction = "vertical",
-    anchor = {
-      gui = defines.relative_gui_type.standalone_character_gui,
-      position = defines.relative_gui_position.right,
-    },
+    direction = "horizontal",
   })
-  panel.style.vertical_spacing = 4
-  panel.style.left_margin = 6
+  panel.style.vertical_align = "center"
+  panel.style.horizontal_spacing = 8
 
   local button = panel.add({
     type = "button",
@@ -318,8 +366,7 @@ local function ensure_hud_panel(player)
     caption = localised("economy"),
     tooltip = localised("trade-market"),
   })
-  button.style.horizontally_stretchable = true
-  button.style.minimal_width = 130
+  button.style.minimal_width = 110
 
   local money = panel.add({
     type = "label",
@@ -327,8 +374,9 @@ local function ensure_hud_panel(player)
     style = "caption_label",
     caption = "",
   })
-  money.style.single_line = false
-  money.style.horizontally_stretchable = true
+  money.style.single_line = true
+  money.style.vertical_align = "center"
+  money.style.left_margin = 2
 
   return panel
 end
@@ -393,6 +441,19 @@ local function add_detail_row(parent, label, value)
   row.style.vertical_align = "center"
   row.add({type = "label", style = "caption_label", caption = label})
   row.add({type = "label", caption = value})
+end
+
+local function add_wrapped_detail_row(parent, label, value)
+  local row = parent.add({type = "flow", direction = "horizontal"})
+  row.style.horizontal_spacing = 8
+  row.style.vertical_align = "top"
+
+  local label_element = row.add({type = "label", style = "caption_label", caption = label})
+  label_element.style.minimal_width = 116
+
+  local value_element = row.add({type = "label", caption = value})
+  value_element.style.single_line = false
+  value_element.style.horizontally_stretchable = true
 end
 
 local function add_wrapped_label(parent, style_name, caption)
@@ -482,7 +543,7 @@ local function add_two_column_header(table_element, left, right)
   table_element.add({type = "label", style = "bold_label", caption = right})
 end
 
-local function add_series_graph(player, parent, chart_key, title, series)
+local function add_series_graph(player, parent, chart_key, title, series, widget_width, widget_height)
   local frame = parent.add({type = "frame", style = "inside_shallow_frame_with_padding", direction = "vertical"})
   frame.style.horizontally_stretchable = true
 
@@ -517,7 +578,9 @@ local function add_series_graph(player, parent, chart_key, title, series)
     frame,
     chart_key,
     series,
-    localised("latest-avg-peak", rounded_localised_money(summary.latest), rounded_localised_money(summary.average), rounded_localised_money(summary.peak))
+    localised("latest-avg-peak", rounded_localised_money(summary.latest), rounded_localised_money(summary.average), rounded_localised_money(summary.peak)),
+    widget_width,
+    widget_height
   )
   if not graph_drawn then
     frame.add({type = "label", style = "caption_label", caption = localised("graph-empty")})
@@ -602,8 +665,8 @@ local function add_player_income_graph(player, parent, force_name, metrics_state
     "player-income",
     series_map,
     localised("income-graph-player-note", tostring(#legend_entries), tostring(GRAPH_WINDOW_MINUTES)),
-    720,
-    170
+    ECONOMY_LAYOUT.player_graph_width,
+    ECONOMY_LAYOUT.player_graph_height
   )
 
   if not graph_drawn then
@@ -788,6 +851,74 @@ local function trade_box_context_for_inserter(selected, record)
   return nil
 end
 
+local function inserter_trade_context(selected, record)
+  local box_record = trade_box_context_for_inserter(selected, record)
+  local order = box_record and orders.get_by_box_id(root().orders, box_record.box_id) or nil
+  return box_record, order
+end
+
+local function inserter_settled_unit_price(record, order)
+  local pending_price = util.is_positive_integer(record and record.pending_unit_price) and record.pending_unit_price or nil
+  return pending_price or (order and order.unit_price or nil)
+end
+
+local function inserter_order_caption(order)
+  if not order then
+    return localised("no-active-order")
+  end
+  return localised(
+    "inserter-order-summary",
+    tostring(order.id),
+    item_caption(order.item_name),
+    format.localised_money(order.unit_price),
+    localised_status(order.status)
+  )
+end
+
+local function inserter_status_caption(selected, record, box_record, order)
+  if selected.disabled_by_control_behavior then
+    return localised("inserter-status-control-disabled")
+  end
+
+  if not selected.disabled_by_script then
+    return localised("inserter-status-ready")
+  end
+
+  if not box_record then
+    return localised("inserter-status-no-context")
+  end
+
+  if not order then
+    return localised("inserter-status-no-order")
+  end
+
+  if order.status ~= "active" then
+    return localised("inserter-status-order-status", localised_status(order.status))
+  end
+
+  local min_unit_price = record and record.min_unit_price or nil
+  if min_unit_price == nil then
+    return localised("inserter-status-min-not-set")
+  end
+
+  local settled_unit_price = inserter_settled_unit_price(record, order)
+  if settled_unit_price ~= nil and settled_unit_price < min_unit_price then
+    return localised(
+      "inserter-status-price-too-low",
+      format.localised_money(settled_unit_price),
+      format.localised_money(min_unit_price)
+    )
+  end
+
+  local buyer_wallet_id = runtime_state.order_wallet_id(order) or order.buyer_id
+  local buyer_balance = ledger.get_balance(root().ledger, buyer_wallet_id)
+  if buyer_balance < order.unit_price then
+    return localised("inserter-status-no-funds")
+  end
+
+  return localised("inserter-status-script-blocked")
+end
+
 local function inserter_diagnosis_lines(player, selected, record)
   local lines = {}
   lines[#lines + 1] = localised(
@@ -812,14 +943,13 @@ local function inserter_diagnosis_lines(player, selected, record)
     return lines
   end
 
-  local box_record = trade_box_context_for_inserter(selected, record)
+  local box_record, order = inserter_trade_context(selected, record)
   if not box_record then
     lines[#lines + 1] = localised("inserter-diagnosis-no-context")
     return lines
   end
   lines[#lines + 1] = localised("inserter-diagnosis-box-context", entities.describe_box(box_record.box_id))
 
-  local order = orders.get_by_box_id(root().orders, box_record.box_id)
   if not order then
     lines[#lines + 1] = localised("inserter-diagnosis-no-order", entities.describe_box(box_record.box_id))
     return lines
@@ -831,8 +961,7 @@ local function inserter_diagnosis_lines(player, selected, record)
     return lines
   end
 
-  local pending_price = util.is_positive_integer(record and record.pending_unit_price) and record.pending_unit_price or nil
-  local settled_unit_price = pending_price or order.unit_price
+  local settled_unit_price = inserter_settled_unit_price(record, order)
   local min_unit_price = record and record.min_unit_price or nil
   lines[#lines + 1] = localised(
     "inserter-diagnosis-price-context",
@@ -881,7 +1010,7 @@ local function refresh_inserter_panel(player)
   if not frame then
     return
   end
-  local selected = player.selected
+  local selected = current_inserter_entity(player)
   if not selected or not selected.valid or selected.type ~= "inserter" then
     frame.destroy()
     return
@@ -894,39 +1023,34 @@ local function refresh_inserter_panel(player)
   if ui.selected_inserter_id ~= selected_inserter_id then
     ui.selected_inserter_id = selected_inserter_id
     ui.inserter_min_price = record and record.min_unit_price and tostring(record.min_unit_price) or ""
+    ui.inserter_debug_visible = false
     ui.inserter_feedback = nil
+    local existing_input = find_descendant(frame, constants.gui.inserter_min_price)
+    if existing_input then existing_input.text = ui.inserter_min_price end
   end
 
   local content = find_descendant(frame, INSERTER_CONTENT)
   clear_children(content)
+  local box_record, order = inserter_trade_context(selected, record)
+  local settled_unit_price = inserter_settled_unit_price(record, order)
+  local last_lock_seen_tick = record and record.last_seen_tick and record.last_seen_tick > 0 and record.last_seen_tick or nil
   local has_pending_state =
     record and
     record.pending_box_id ~= nil and
     record.pending_item_name ~= nil and
     util.is_positive_integer(record.pending_unit_price)
-  add_detail_row(content, localised("owner"), record and record.owner_player_index and runtime_state.player_name(record.owner_player_index) or localised("unknown"))
-  add_detail_row(content, localised("pending-box"), record and record.pending_box_id and entities.describe_box(record.pending_box_id) or localised("idle"))
-  add_detail_row(content, localised("inserter-locked-item"), has_pending_state and item_caption(record.pending_item_name) or localised("none"))
-  add_detail_row(
-    content,
-    localised("inserter-locked-price"),
-    has_pending_state and format.localised_money(record.pending_unit_price) or localised("none")
-  )
-  add_detail_row(content, localised("lifetime-payout"), format.localised_money(stats and stats.lifetime_payout or 0))
-  add_detail_row(content, localised("last-recipient"), stats and stats.last_recipient_id and runtime_state.player_name(stats.last_recipient_id) or localised("none"))
-  add_detail_row(content, localised("last-trade"), format.localised_tick_age(game.tick, stats and stats.last_trade_tick or nil))
-  add_detail_row(
-    content,
-    localised("minimum-acceptable-price"),
-    record and record.min_unit_price and format.localised_money(record.min_unit_price) or localised("not-set")
-  )
-  local diagnosis_lines = inserter_diagnosis_lines(player, selected, record)
-  add_wrapped_label(content, "bold_label", localised("inserter-diagnosis-header"))
-  for _, line in ipairs(diagnosis_lines) do
-    add_wrapped_label(content, "caption_label", line)
-  end
 
-  local edit_row = content.add({type = "flow", direction = "horizontal", style = "player_input_horizontal_flow"})
+  add_wrapped_label(content, "bold_label", localised("trade-status"))
+  add_wrapped_detail_row(content, localised("status"), inserter_status_caption(selected, record, box_record, order))
+  add_wrapped_detail_row(content, localised("trade-order"), inserter_order_caption(order))
+  add_wrapped_detail_row(
+    content,
+    localised("drop-target"),
+    box_record and entities.describe_box(box_record.box_id) or describe_entity_target(selected.drop_target)
+  )
+
+  if not find_descendant(frame, constants.gui.inserter_min_price) then
+  local edit_row = frame.add({type = "flow", direction = "horizontal", style = "player_input_horizontal_flow"})
   edit_row.style.horizontally_stretchable = true
   edit_row.add({type = "label", style = "caption_label", caption = localised("minimum-acceptable-price")})
   local price_input = edit_row.add({
@@ -949,7 +1073,10 @@ local function refresh_inserter_panel(player)
     name = constants.gui.inserter_reset_pending,
     caption = localised("inserter-reset-trading"),
   })
+  end
 
+  add_wrapped_detail_row(content, localised("last-trade"), format.localised_tick_age(game.tick, stats and stats.last_trade_tick or nil))
+  add_wrapped_detail_row(content, localised("lifetime-payout"), format.localised_money(stats and stats.lifetime_payout or 0))
   add_wrapped_label(content, "caption_label", localised("inserter-min-price-note"))
   local feedback = content.add({
     type = "label",
@@ -958,6 +1085,33 @@ local function refresh_inserter_panel(player)
     caption = "",
   })
   apply_feedback(feedback, ui.inserter_feedback)
+
+  content.add({
+    type = "button",
+    name = constants.gui.inserter_debug_toggle,
+    caption = ui.inserter_debug_visible and localised("hide-debug-details") or localised("show-debug-details"),
+  })
+
+  if ui.inserter_debug_visible then
+    add_wrapped_label(content, "bold_label", localised("debug-details"))
+    add_wrapped_detail_row(content, localised("held-stack"), held_stack_caption(selected))
+    add_wrapped_detail_row(content, localised("pickup-target"), describe_entity_target(selected.pickup_target))
+    add_wrapped_detail_row(content, localised("drop-target"), describe_entity_target(selected.drop_target))
+    add_wrapped_detail_row(content, localised("owner"), record and record.owner_player_index and runtime_state.player_name(record.owner_player_index) or localised("unknown"))
+    add_wrapped_detail_row(content, localised("pending-box"), record and record.pending_box_id and entities.describe_box(record.pending_box_id) or localised("idle"))
+    add_wrapped_detail_row(content, localised("nearby-order"), order and inserter_order_caption(order) or localised("none"))
+    add_wrapped_detail_row(content, localised("settled-price"), settled_unit_price and format.localised_money(settled_unit_price) or localised("none"))
+    add_wrapped_detail_row(content, localised("last-lock-seen"), format.localised_tick_age(game.tick, last_lock_seen_tick))
+    add_wrapped_detail_row(content, localised("inserter-locked-item"), has_pending_state and item_caption(record.pending_item_name) or localised("none"))
+    add_wrapped_detail_row(content, localised("inserter-locked-price"), has_pending_state and format.localised_money(record.pending_unit_price) or localised("none"))
+    add_wrapped_detail_row(content, localised("last-recipient"), stats and stats.last_recipient_id and runtime_state.player_name(stats.last_recipient_id) or localised("none"))
+
+    local diagnosis_lines = inserter_diagnosis_lines(player, selected, record)
+    add_wrapped_label(content, "bold_label", localised("inserter-diagnosis-header"))
+    for _, line in ipairs(diagnosis_lines) do
+      add_wrapped_label(content, "caption_label", line)
+    end
+  end
 end
 
 local function filtered_orders(player)
@@ -1081,11 +1235,6 @@ local function refresh_contract_detail(player)
   local selected = ui.selected_contract_id and contracts.get_by_id(state.contracts, ui.selected_contract_id) or nil
   local force_name = player_force_name(player)
   local visible_for_force = selected
-    and (
-      not force_name
-      or selected.force_name == nil
-      or selected.force_name == force_name
-    )
   if not visible_for_force then
     container.add({type = "label", style = "caption_label", caption = localised("select-contract")})
     return
@@ -1186,16 +1335,16 @@ local function refresh_economy_tab(player)
   add_metric_card(cards, localised("last-minute-ubi"), format.localised_money(metrics.ubi_last_minute(state.metrics, second, force_name)), localised("rolling-window"))
   add_metric_card(cards, localised("last-minute-trade"), format.localised_money(metrics.trade_last_minute(state.metrics, second, force_name)), localised("rolling-window"))
 
-  local graph_row = container.add({type = "flow", direction = "horizontal"})
-  graph_row.style.horizontally_stretchable = true
-  graph_row.style.horizontal_spacing = 12
+  local graph_stack = container.add({type = "flow", direction = ECONOMY_LAYOUT.headline_graph_stack_direction})
+  graph_stack.style.horizontally_stretchable = true
+  graph_stack.style.vertical_spacing = 12
 
   local trade_income_series = graph_series.trade(state.metrics, second, GRAPH_WINDOW_SECONDS, GRAPH_BUCKET_COUNT, force_name)
   local ubi_income_series = graph_series.ubi(state.metrics, second, GRAPH_WINDOW_SECONDS, GRAPH_BUCKET_COUNT, force_name)
   local total_income_series = graph_series.combine(trade_income_series, ubi_income_series)
-  add_series_graph(player, graph_row, "trade-income", localised("income-graph-trade"), trade_income_series)
-  add_series_graph(player, graph_row, "ubi-income", localised("income-graph-ubi"), ubi_income_series)
-  add_series_graph(player, graph_row, "total-income", localised("income-graph-total"), total_income_series)
+  add_series_graph(player, graph_stack, "trade-income", localised("income-graph-trade"), trade_income_series, ECONOMY_LAYOUT.headline_graph_width, ECONOMY_LAYOUT.headline_graph_height)
+  add_series_graph(player, graph_stack, "ubi-income", localised("income-graph-ubi"), ubi_income_series, ECONOMY_LAYOUT.headline_graph_width, ECONOMY_LAYOUT.headline_graph_height)
+  add_series_graph(player, graph_stack, "total-income", localised("income-graph-total"), total_income_series, ECONOMY_LAYOUT.headline_graph_width, ECONOMY_LAYOUT.headline_graph_height)
 
   local player_graph_row = container.add({type = "flow", direction = "horizontal"})
   player_graph_row.style.horizontally_stretchable = true
@@ -1598,9 +1747,14 @@ function gui.hide_trade_box_panel(player)
   set_feedback(player, "trade_box_feedback", nil, nil)
 end
 
+function gui.hide_inserter_panel(player)
+  destroy_named_panel(player, constants.gui.inserter_panel)
+  set_feedback(player, "inserter_feedback", nil, nil)
+end
+
 function gui.show_selected_inserter(player)
   destroy_named_panel(player, constants.gui.inserter_panel)
-  local selected = player.selected
+  local selected = current_inserter_entity(player)
   if not selected or not selected.valid or selected.type ~= "inserter" then
     return
   end
@@ -1610,13 +1764,9 @@ function gui.show_selected_inserter(player)
     name = constants.gui.inserter_panel,
     direction = "vertical",
     caption = localised("trade-stats"),
-    anchor = {
-      gui = defines.relative_gui_type.additional_entity_info_gui,
-      position = defines.relative_gui_position.right,
-      type = "inserter",
-    },
+    anchor = INSERTER_PANEL_LAYOUT.anchor,
   })
-  frame.style.minimal_width = 280
+  frame.style.minimal_width = INSERTER_PANEL_LAYOUT.minimal_width
 
   local body = frame.add({type = "frame", style = "inside_deep_frame", direction = "vertical"})
   body.style.horizontally_stretchable = true
@@ -1636,6 +1786,7 @@ function gui.show_selected_inserter(player)
   local record = entities.register_inserter(selected)
   ui.selected_inserter_id = selected_inserter_id
   ui.inserter_min_price = record and record.min_unit_price and tostring(record.min_unit_price) or ""
+  ui.inserter_debug_visible = false
   ui.inserter_feedback = nil
   refresh_inserter_panel(player)
 end
@@ -1643,6 +1794,13 @@ end
 function gui.handle_click(event)
   local player = game.players[event.player_index]
   local name = event.element.name
+  if name == constants.gui.buy_order_save or name == constants.gui.buy_order_toggle
+    or name == constants.gui.buy_order_delete or name == constants.gui.buy_order_reset_locks then
+    local box = current_box_record(player)
+    local order = box and orders.get_by_box_id(root().orders, box.box_id)
+    if order and order.buyer_id ~= player.index
+      and runtime_state.order_wallet_id(order) ~= runtime_state.wallet_id_for_player(player.index) then return end
+  end
 
   if name == constants.gui.mod_button then
     gui.toggle_main(player)
@@ -1772,7 +1930,8 @@ function gui.handle_click(event)
 
     local cleared = 0
     for _, inserter_record in ipairs(entities.find_nearby_inserter_records(box_record)) do
-      if inserter_record.pending_box_id == box_record.box_id and inserter_record.pending_item_name ~= nil then
+      if inserter_record.pending_box_id == box_record.box_id and inserter_record.pending_item_name ~= nil
+        and not inserter_record.entity.held_stack.valid_for_read then
         entities.clear_inserter_pending(inserter_record)
         cleared = cleared + 1
       end
@@ -1783,8 +1942,13 @@ function gui.handle_click(event)
     return
   end
 
+  if name == constants.gui.inserter_min_price_save or name == constants.gui.inserter_reset_pending then
+    local selected = current_inserter_entity(player)
+    if selected and selected.force.name ~= player.force.name then return end
+  end
+
   if name == constants.gui.inserter_min_price_save then
-    local selected = player.selected
+    local selected = current_inserter_entity(player)
     if not selected or not selected.valid or selected.type ~= "inserter" then
       set_feedback(player, "inserter_feedback", "error", localised("inserter-feedback-no-selection"))
       refresh_inserter_panel(player)
@@ -1817,15 +1981,22 @@ function gui.handle_click(event)
   end
 
   if name == constants.gui.inserter_reset_pending then
-    local selected = player.selected
+    local selected = current_inserter_entity(player)
     if not selected or not selected.valid or selected.type ~= "inserter" then
       set_feedback(player, "inserter_feedback", "error", localised("inserter-feedback-no-selection"))
       refresh_inserter_panel(player)
       return
     end
 
-    entities.clear_inserter_pending(selected)
+    if not selected.held_stack.valid_for_read then entities.clear_inserter_pending(selected) end
     set_feedback(player, "inserter_feedback", "success", localised("inserter-feedback-reset"))
+    refresh_inserter_panel(player)
+    return
+  end
+
+  if name == constants.gui.inserter_debug_toggle then
+    local ui = ui_state(player.index)
+    ui.inserter_debug_visible = not ui.inserter_debug_visible
     refresh_inserter_panel(player)
     return
   end
@@ -1974,6 +2145,27 @@ function gui.refresh_context_panels(player)
   if main_frame(player) then
     gui.refresh_main(player)
   end
+end
+
+function gui.economy_layout_contract()
+  return {
+    headline_graph_stack_direction = ECONOMY_LAYOUT.headline_graph_stack_direction,
+    headline_graph_width = ECONOMY_LAYOUT.headline_graph_width,
+    headline_graph_height = ECONOMY_LAYOUT.headline_graph_height,
+    player_graph_width = ECONOMY_LAYOUT.player_graph_width,
+    player_graph_height = ECONOMY_LAYOUT.player_graph_height,
+  }
+end
+
+function gui.inserter_panel_contract()
+  return {
+    minimal_width = INSERTER_PANEL_LAYOUT.minimal_width,
+    anchor = {
+      gui = INSERTER_PANEL_LAYOUT.anchor.gui,
+      position = INSERTER_PANEL_LAYOUT.anchor.position,
+      type = INSERTER_PANEL_LAYOUT.anchor.type,
+    },
+  }
 end
 
 return gui

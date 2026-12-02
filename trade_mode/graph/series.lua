@@ -85,7 +85,7 @@ function series.per_player_income(state, current_second, window_seconds, bucket_
   for second, bucket in pairs(traded) do
     if second >= window_start_second and second <= current_second then
       local bucket_index = bucket_index_for_second(second, window_start_second, window_seconds, bucket_count)
-      if bucket_index and (not force_name or (bucket.by_force[force_name] or 0) > 0) then
+      if bucket_index and (player_filter or not force_name or (bucket.by_force[force_name] or 0) > 0) then
         for player_id, amount in pairs(bucket.by_recipient) do
           if amount > 0 and include_player(player_id) then
             local player_series = ensure_player(player_id)

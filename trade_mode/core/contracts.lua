@@ -97,13 +97,8 @@ function contracts.assign_self(state, contract_id, player_id, tick, force_name, 
     }
   end
 
-  if contract.force_name and force_name and contract.force_name ~= force_name then
-    return {
-      ok = false,
-      error = "wrong_force",
-    }
-  end
 
+  if contract.status ~= "open" then return {ok = false, error = "contract_already_assigned"} end
   contract.assignee_id = player_id
   contract.assignee_wallet_id = assignee_wallet_id or player_id
   contract.status = "assigned"
@@ -138,12 +133,6 @@ function contracts.unassign_self(state, contract_id, player_id, tick, force_name
     }
   end
 
-  if contract.force_name and force_name and contract.force_name ~= force_name then
-    return {
-      ok = false,
-      error = "wrong_force",
-    }
-  end
 
   contract.assignee_id = nil
   contract.assignee_wallet_id = nil
@@ -172,12 +161,6 @@ function contracts.payout(state, ledger_state, contract_id, actor_id, tick, forc
     }
   end
 
-  if contract.force_name and force_name and contract.force_name ~= force_name then
-    return {
-      ok = false,
-      error = "wrong_force",
-    }
-  end
 
   if contract.status ~= "assigned" or contract.assignee_id == nil then
     return {
@@ -216,9 +199,7 @@ function contracts.list_all(state, force_name)
   ensure_state(state)
   local list = {}
   for _, contract in pairs(state.by_id) do
-    if not force_name or contract.force_name == nil or contract.force_name == force_name then
-      list[#list + 1] = contract
-    end
+    list[#list + 1] = contract
   end
 
   table.sort(list, function(left, right)
@@ -240,7 +221,7 @@ function contracts.count_openish(state, force_name)
   ensure_state(state)
   local count = 0
   for _, contract in pairs(state.by_id) do
-    if contract.status ~= "completed" and (not force_name or contract.force_name == nil or contract.force_name == force_name) then
+    if contract.status ~= "completed" then
       count = count + 1
     end
   end

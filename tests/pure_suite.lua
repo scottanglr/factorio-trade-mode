@@ -6,11 +6,27 @@ local metrics = require("trade_mode.core.metrics")
 local orders = require("trade_mode.core.orders")
 local pricing = require("trade_mode.core.pricing")
 local suggested_prices = require("trade_mode.suggested-prices-config")
+local suggested_prices_space_age = require("trade_mode.suggested-prices-space-age")
+local suggested_prices_vanilla = require("trade_mode.suggested-prices-vanilla")
 local graph_series = require("trade_mode.graph.series")
 local stats = require("trade_mode.graph.stats")
+local gui = require("trade_mode.runtime.gui")
+local notifications = require("trade_mode.runtime.notifications")
+local runtime_state = require("trade_mode.runtime.state")
 local ubi = require("trade_mode.core.ubi")
 
 local suite = {}
+
+local function assert_positive_integer_dataset(prices, expected_key)
+  local count = 0
+  for item_name, value in pairs(prices) do
+    lib.assert_true(type(item_name) == "string" and item_name ~= "", "dataset item names must be non-empty strings")
+    lib.assert_true(type(value) == "number" and value > 0 and value == math.floor(value), "dataset values must be positive integers")
+    count = count + 1
+  end
+  lib.assert_true(count > 50, "dataset should contain many entries")
+  lib.assert_true(prices[expected_key] ~= nil, "expected anchor item missing from dataset")
+end
 
 function suite.run()
   return lib.run_cases("pure", {
@@ -61,6 +77,20 @@ function suite.run()
         local value, err = pricing.get_suggested_price(suggested_prices, "definitely-not-real")
         lib.assert_nil(value)
         lib.assert_equal(err, "unknown_item")
+      end,
+    },
+    {
+      name = "suggested price config selects the dataset for the enabled expansion",
+      run = function()
+        local expected = script.active_mods["space-age"] and suggested_prices_space_age or suggested_prices_vanilla
+        lib.assert_true(suggested_prices == expected)
+      end,
+    },
+    {
+      name = "suggested price datasets stay positive and include expected anchor items",
+      run = function()
+        assert_positive_integer_dataset(suggested_prices_vanilla, "iron-ore")
+        assert_positive_integer_dataset(suggested_prices_space_age, "holmium-ore")
       end,
     },
     {
@@ -325,6 +355,46 @@ function suite.run()
       end,
     },
     {
+      name = "runtime state migrates a legacy player wallet into a force wallet",
+      run = function()
+        local previous_trade_mode = storage.trade_mode
+        local ok, err = pcall(function()
+          storage.trade_mode = nil
+          runtime_state.initialize()
+          runtime_state.set_tracked_player_force(91, "alpha")
+          runtime_state.ensure_force_wallet("alpha")
+          ledger.credit(runtime_state.root().ledger, 91, 44, "seed")
+          runtime_state.migrate_legacy_player_wallet(91)
+          lib.assert_equal(ledger.get_balance(runtime_state.root().ledger, 91), 0)
+          lib.assert_equal(ledger.get_balance(runtime_state.root().ledger, "force:alpha"), 44)
+        end)
+        storage.trade_mode = previous_trade_mode
+        if not ok then
+          error(err)
+        end
+      end,
+    },
+    {
+      name = "runtime state merges source force wallets into the destination wallet",
+      run = function()
+        local previous_trade_mode = storage.trade_mode
+        local ok, err = pcall(function()
+          storage.trade_mode = nil
+          runtime_state.initialize()
+          runtime_state.ensure_force_wallet("alpha")
+          runtime_state.ensure_force_wallet("beta")
+          ledger.credit(runtime_state.root().ledger, "force:alpha", 31, "seed")
+          runtime_state.merge_force_wallets("alpha", "beta")
+          lib.assert_equal(ledger.get_balance(runtime_state.root().ledger, "force:alpha"), 0)
+          lib.assert_equal(ledger.get_balance(runtime_state.root().ledger, "force:beta"), 31)
+        end)
+        storage.trade_mode = previous_trade_mode
+        if not ok then
+          error(err)
+        end
+      end,
+    },
+    {
       name = "higher ore throughput produces higher or equal UBI payout",
       run = function()
         local config = {
@@ -515,6 +585,117 @@ function suite.run()
       run = function()
         local state = {}
         lib.assert_nil(inserter_stats.get(state, 1001))
+      end,
+    },
+    {
+      name = "trade box notifications reach the buyer for first fill and new seller events",
+      run = function()
+        local previous_game = game
+        local runtime = runtime_state.runtime()
+        local previous_supplier_record = runtime.players[77]
+        local printed = {}
+        local ok, err = pcall(function()
+          runtime.players[77] = {
+            player_index = 77,
+            name = "Seller 77",
+          }
+          game = {
+            get_player = function(player_index)
+              if player_index ~= 88 then
+                return nil
+              end
+              return {
+                valid = true,
+                connected = true,
+                print = function(message)
+                  printed[#printed + 1] = message
+                end,
+              }
+            end,
+          }
+          local order = {
+            buyer_id = 88,
+            box_id = "box-notify",
+            item_name = "iron-ore",
+          }
+          lib.assert_true(notifications.notify_trade_box_first_fill(order, 77, 3, nil))
+          lib.assert_true(notifications.notify_trade_box_new_seller(order, 77, 2, nil))
+          lib.assert_equal(#printed, 2)
+          lib.assert_equal(printed[1][1], "trade-mode.notification-trade-box-first-fill")
+          lib.assert_equal(printed[1][2], "Seller 77")
+          lib.assert_equal(printed[2][1], "trade-mode.notification-trade-box-new-seller")
+          lib.assert_equal(printed[2][2], "Seller 77")
+        end)
+        runtime.players[77] = previous_supplier_record
+        game = previous_game
+        if not ok then
+          error(err)
+        end
+      end,
+    },
+    {
+      name = "delivery notifications rate limit per inserter and reason",
+      run = function()
+        local previous_game = game
+        local runtime = runtime_state.runtime()
+        local previous_cooldowns = runtime.delivery_notification_cooldowns
+        local printed = {}
+        local ok, err = pcall(function()
+          runtime.delivery_notification_cooldowns = {}
+          game = {
+            tick = 100,
+            get_player = function(player_index)
+              if player_index ~= 89 then
+                return nil
+              end
+              return {
+                valid = true,
+                connected = true,
+                print = function(message)
+                  printed[#printed + 1] = message
+                end,
+              }
+            end,
+          }
+          local inserter_record = {
+            inserter_id = "ins-1",
+            owner_player_index = 89,
+          }
+          lib.assert_true(notifications.notify_inserter_delivery_missing_box(inserter_record, "iron-ore", "box-1", 100))
+          lib.assert_false(notifications.notify_inserter_delivery_missing_box(inserter_record, "iron-ore", "box-1", 101))
+          lib.assert_true(notifications.notify_inserter_delivery_price_below_minimum(inserter_record, "iron-ore", {box_id = "box-1"}, 9, 10, 102))
+          lib.assert_true(notifications.notify_inserter_delivery_missing_box(inserter_record, "iron-ore", "box-1", 701))
+          lib.assert_equal(#printed, 3)
+          lib.assert_equal(printed[1][1], "trade-mode.notification-inserter-delivery-blocked-missing-box")
+          lib.assert_equal(printed[2][1], "trade-mode.notification-inserter-delivery-blocked-price-below-minimum")
+          lib.assert_equal(printed[3][1], "trade-mode.notification-inserter-delivery-blocked-missing-box")
+        end)
+        runtime.delivery_notification_cooldowns = previous_cooldowns
+        game = previous_game
+        if not ok then
+          error(err)
+        end
+      end,
+    },
+    {
+      name = "economy layout contract keeps headline graphs as full-width rows",
+      run = function()
+        local contract = gui.economy_layout_contract()
+        lib.assert_equal(contract.headline_graph_stack_direction, "vertical")
+        lib.assert_equal(contract.headline_graph_width, 720)
+        lib.assert_equal(contract.headline_graph_height, 170)
+        lib.assert_equal(contract.player_graph_width, 720)
+        lib.assert_equal(contract.player_graph_height, 170)
+      end,
+    },
+    {
+      name = "inserter panel contract stays attached to the inserter GUI",
+      run = function()
+        local contract = gui.inserter_panel_contract()
+        lib.assert_equal(contract.minimal_width, 340)
+        lib.assert_equal(contract.anchor.gui, defines.relative_gui_type.inserter_gui)
+        lib.assert_equal(contract.anchor.position, defines.relative_gui_position.right)
+        lib.assert_equal(contract.anchor.type, "inserter")
       end,
     },
   })

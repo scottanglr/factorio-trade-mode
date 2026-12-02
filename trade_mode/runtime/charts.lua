@@ -115,26 +115,17 @@ local function to_ring_buffer_from_map(series_map)
   return data, counts, sums
 end
 
-local function add_camera_widget(parent, chunk, surface_index, widget_width, widget_height, tooltip)
+local function add_camera_widget(parent, camera, surface_index, widget_width, widget_height, tooltip)
   local camera_widget = parent.add({
     type = "camera",
-    position = chunk.coord,
+    position = camera.position,
     surface_index = surface_index,
-    zoom = 1,
+    zoom = camera.zoom,
   })
   camera_widget.style.minimal_width = widget_width
   camera_widget.style.maximal_width = widget_width
   camera_widget.style.minimal_height = widget_height
   camera_widget.style.maximal_height = widget_height
-
-  local camera = factorio_charts.get_camera_params(chunk, {
-    viewport_width = VIEWPORT_WIDTH,
-    viewport_height = VIEWPORT_HEIGHT,
-    widget_width = widget_width,
-    widget_height = widget_height,
-  })
-  camera_widget.position = camera.position
-  camera_widget.zoom = camera.zoom
 
   if tooltip then
     camera_widget.tooltip = tooltip
@@ -144,7 +135,17 @@ local function add_camera_widget(parent, chunk, surface_index, widget_width, wid
 end
 
 function charts.initialize()
-  ensure_surface_data()
+  local surface_data = ensure_surface_data()
+  local restyle_chunk = factorio_charts.surface and factorio_charts.surface.restyle_chunk
+  if not surface_data or not restyle_chunk then
+    return
+  end
+
+  for _, player_states in pairs(ensure_runtime_charts().render_states_by_player) do
+    for _, render_state in pairs(player_states) do
+      restyle_chunk(surface_data, render_state.chunk)
+    end
+  end
 end
 
 function charts.hide_surface_for_force(force)
@@ -198,6 +199,14 @@ function charts.render_multi_series_camera(player, parent, chart_key, series_map
     viewport_height = VIEWPORT_HEIGHT,
   })
 
+  widget_width = widget_width or DEFAULT_WIDGET_WIDTH
+  widget_height = widget_height or DEFAULT_WIDGET_HEIGHT
+  local camera = factorio_charts.get_camera_params(render_state.chunk, {
+    viewport_width = VIEWPORT_WIDTH,
+    viewport_height = VIEWPORT_HEIGHT,
+    widget_width = widget_width,
+    widget_height = widget_height,
+  })
   local data, counts, sums = to_ring_buffer_from_map(series_map)
   local render_line_graph = (factorio_charts.render and factorio_charts.render.line_graph) or factorio_charts.render_line_graph
   local ordered_sums, line_ids = render_line_graph(surface_data.surface, render_state.chunk, {
@@ -207,6 +216,7 @@ function charts.render_multi_series_camera(player, parent, chart_key, series_map
     counts = counts,
     sum = sums,
     label_format = format_gold_axis_label,
+    camera_zoom = camera.zoom,
     ttl = math.max(constants.ticks.ui_refresh * 2, constants.ticks.second),
     viewport_width = VIEWPORT_WIDTH,
     viewport_height = VIEWPORT_HEIGHT,
@@ -220,10 +230,10 @@ function charts.render_multi_series_camera(player, parent, chart_key, series_map
 
   add_camera_widget(
     parent,
-    render_state.chunk,
+    camera,
     surface_data.surface.index,
-    widget_width or DEFAULT_WIDGET_WIDTH,
-    widget_height or DEFAULT_WIDGET_HEIGHT,
+    widget_width,
+    widget_height,
     tooltip
   )
 

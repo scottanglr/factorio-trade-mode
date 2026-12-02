@@ -56,26 +56,11 @@ local function find_manual_source(box_id, order, tick)
     }
   end
 
-  local matching = {}
-  for player_index, record in pairs(runtime_state.runtime().players) do
-    if record.opened_trade_box_id == box_id and record.last_inventory_change_tick and record.last_inventory_change_tick >= (tick - 2) then
-      matching[#matching + 1] = player_index
-    end
-  end
-
-  table.sort(matching)
-  if #matching == 1 then
-    return {
-      kind = "manual",
-      player_index = matching[1],
-    }
-  end
-
   return nil
 end
 
-local function find_automated_source(box_record, order, tick)
-  local pending = entities.find_pending_inserter_owner(box_record, order, tick)
+local function find_automated_source(box_record, order, tick, candidates)
+  local pending = entities.find_pending_inserter_owner(box_record, order, tick, candidates)
   if pending and pending.owner_player_index then
     return {
       kind = "inserter",
@@ -83,86 +68,63 @@ local function find_automated_source(box_record, order, tick)
       inserter_record = pending,
     }
   end
-
-  local nearby = entities.find_nearby_inserter_records(box_record)
-  local owned = {}
-  for _, inserter_record in ipairs(nearby) do
-    if inserter_record.owner_player_index then
-      owned[#owned + 1] = inserter_record
-    end
-  end
-
-  if #owned == 1 then
-    return {
-      kind = "inserter",
-      player_index = owned[1].owner_player_index,
-      inserter_record = owned[1],
-    }
-  end
-
   return nil
 end
 
-local function refund_to_player(box_record, item_name, quantity, player_index)
+local function refund_stacks(box_record, item_name, quantity, target, position)
   local inventory = box_inventory(box_record)
-  inventory.remove({name = item_name, count = quantity})
-  local player = game.players[player_index]
-  if player and player.valid then
-    local inserted = player.insert({name = item_name, count = quantity})
-    if inserted < quantity then
-      box_record.entity.surface.spill_item_stack({
-        position = player.position,
-        stack = {name = item_name, count = quantity - inserted},
-        enable_looted = false,
-      })
+  local temporary = game.create_inventory(1)
+  local available = {}
+  for slot = 1, #inventory do
+    local stack = inventory[slot]
+    if entities.matches_order_item(stack, item_name) then
+      local key = entities.stack_signature(stack)
+      available[key] = (available[key] or 0) + stack.count
     end
-  else
-    box_record.entity.surface.spill_item_stack({
-      position = box_record.entity.position,
-      stack = {name = item_name, count = quantity},
-      enable_looted = false,
-    })
   end
+  for key, count in pairs(available) do
+    available[key] = math.max(0, count - ((box_record.inventory_baseline or {})[key] or 0))
+  end
+  for slot = #inventory, 1, -1 do
+    local original = inventory[slot]
+    if quantity > 0 and entities.matches_order_item(original, item_name) then
+      local key = entities.stack_signature(original)
+      local count = math.min(quantity, original.count, available[key] or 0)
+      if count > 0 then
+        available[key] = available[key] - count
+        temporary[1].set_stack(original)
+        temporary[1].count = count
+        original.count = original.count - count
+        quantity = quantity - count
+        local inserted = target and target.insert(temporary[1]) or 0
+        if inserted < count then
+          temporary[1].count = count - inserted
+          box_record.entity.surface.spill_item_stack({position = position, stack = temporary[1], enable_looted = false})
+        end
+        temporary[1].clear()
+      end
+    end
+  end
+  temporary.destroy()
+end
+
+local function refund_to_player(box_record, item_name, quantity, player_index)
+  local player = game.players[player_index]
+  local valid = player and player.valid
+  refund_stacks(box_record, item_name, quantity, valid and player or nil,
+    valid and player.surface == box_record.entity.surface and player.position or box_record.entity.position)
 end
 
 local function refund_unknown_source(box_record, item_name, quantity)
-  local inventory = box_inventory(box_record)
-  inventory.remove({name = item_name, count = quantity})
-  box_record.entity.surface.spill_item_stack({
-    position = box_record.entity.position,
-    stack = {name = item_name, count = quantity},
-    enable_looted = false,
-  })
+  refund_stacks(box_record, item_name, quantity, nil, box_record.entity.position)
 end
 
-local function refund_to_inserter_source(box_record, item_name, quantity, inserter_record)
-  local inventory = box_inventory(box_record)
-  inventory.remove({name = item_name, count = quantity})
-
-  local inserter = inserter_record and inserter_record.entity
-  if inserter and inserter.valid and inserter.pickup_target and inserter.pickup_target.valid then
-    local target = inserter.pickup_target
-    local target_inventory =
-      target.get_inventory(defines.inventory.chest) or
-      target.get_output_inventory() or
-      target.get_inventory(defines.inventory.furnace_source) or
-      target.get_inventory(defines.inventory.assembling_machine_input)
-
-    if target_inventory and target_inventory.valid then
-      local inserted = target_inventory.insert({name = item_name, count = quantity})
-      if inserted == quantity then
-        return
-      end
-      quantity = quantity - inserted
-    end
-  end
-
-  local spill_position = inserter and inserter.valid and inserter.pickup_position or box_record.entity.position
-  box_record.entity.surface.spill_item_stack({
-    position = spill_position,
-    stack = {name = item_name, count = quantity},
-    enable_looted = false,
-  })
+local function refund_to_inserter_source(box_record, item_name, quantity, record)
+  local inserter = record and record.entity
+  local target = inserter and inserter.valid and inserter.pickup_target
+  local inventory = target and target.valid and (target.get_output_inventory() or target.get_inventory(defines.inventory.chest))
+  refund_stacks(box_record, item_name, quantity, inventory,
+    inserter and inserter.valid and inserter.pickup_position or box_record.entity.position)
 end
 
 local function refund_excess(box_record, source, item_name, quantity)
@@ -174,6 +136,15 @@ local function refund_excess(box_record, source, item_name, quantity)
     refund_to_player(box_record, item_name, quantity, source.player_index)
   else
     refund_to_inserter_source(box_record, item_name, quantity, source.inserter_record)
+  end
+end
+
+local function finish_delivery(record)
+  local held = record.entity.held_stack
+  if entities.matches_order_item(held, record.pending_item_name) then
+    record.pending_count = held.count
+  else
+    entities.clear_inserter_pending(record)
   end
 end
 
@@ -244,7 +215,8 @@ local function notify_price_below_minimum_for_pending_inserters(tick)
   end
 end
 
-local function reconcile_order_box(box_record, tick)
+local reconcile_order_box
+local function reconcile_order_box_impl(box_record, tick)
   if not box_record.entity.valid then
     entities.unregister_trade_box(box_record.box_id)
     return false
@@ -255,41 +227,50 @@ local function reconcile_order_box(box_record, tick)
   if not order then
     box_record.tracked_item_count = 0
     box_record.last_known_item_name = nil
-    entities.release_inserter_budget(box_record)
+    entities.sync_box_filters(box_record.box_id)
+    entities.release_trade_box_budget(box_record)
     return false
   end
 
   box_record.last_known_item_name = order.item_name
   entities.sync_box_filters(box_record.box_id)
-  local nearby_inserters = entities.capture_inserter_candidates(box_record, order, tick)
-  if order.status == "active" then
-    entities.set_inserter_budget(box_record, order, nearby_inserters)
-  else
-    entities.release_inserter_budget(box_record, nearby_inserters)
-  end
+  local nearby_inserters, outgoing_inserters = entities.capture_inserter_candidates(box_record, order, tick)
+  entities.set_inserter_budget(box_record, order, nearby_inserters)
   local should_watch = order.status == "active" and #nearby_inserters > 0
 
   local inventory = box_inventory(box_record)
   local current_count = inventory.get_item_count(order.item_name)
   local delta = current_count - (box_record.tracked_item_count or 0)
+  local outgoing_counts = {}
+  local outgoing_pickups = 0
+  local previous_outgoing = box_record.outgoing_counts or {}
+  for _, arm in ipairs(outgoing_inserters) do
+    local held = arm.held_stack
+    local count = entities.matches_order_item(held, order.item_name) and held.count or 0
+    local previous = previous_outgoing[arm.unit_number] or 0
+    local picked_up = math.max(0, count - previous)
+    outgoing_pickups = outgoing_pickups + picked_up
+    -- Items leaving the box no longer belong to its refundable baseline.
+    if picked_up > 0 and box_record.inventory_baseline then
+      local key = entities.stack_signature(held)
+      box_record.inventory_baseline[key] = math.max(0, (box_record.inventory_baseline[key] or 0) - picked_up)
+    end
+    outgoing_counts[arm.unit_number] = count
+  end
+  box_record.outgoing_counts = outgoing_counts
+  delta = delta + outgoing_pickups
   if delta <= 0 then
     box_record.tracked_item_count = current_count
+    for _, record in ipairs(nearby_inserters) do
+      if not entities.matches_order_item(record.entity.held_stack, order.item_name) then
+        entities.clear_inserter_pending(record)
+      end
+    end
     return should_watch
   end
 
-  local source = find_manual_source(box_record.box_id, order, tick)
-  if not source then
-    local pending = entities.find_pending_inserter_owner(box_record, order, tick, nearby_inserters)
-    if pending and pending.owner_player_index then
-      source = {
-        kind = "inserter",
-        player_index = pending.owner_player_index,
-        inserter_record = pending,
-      }
-    else
-      source = find_automated_source(box_record, order, tick)
-    end
-  end
+  local source = find_automated_source(box_record, order, tick, nearby_inserters)
+  if not source then source = find_manual_source(box_record.box_id, order, tick) end
 
   if not source then
     refund_unknown_source(box_record, order.item_name, delta)
@@ -297,6 +278,14 @@ local function reconcile_order_box(box_record, tick)
     return should_watch
   end
 
+  local remaining_delta = 0
+  if source.kind == "inserter" then
+    local held = source.inserter_record.entity.held_stack
+    local remaining_held = entities.matches_order_item(held, order.item_name) and held.count or 0
+    local attributed = math.min(delta, math.max(0, (source.inserter_record.pending_count or 0) - remaining_held))
+    remaining_delta = delta - attributed
+    delta = attributed
+  end
   local settled_unit_price = settlement_unit_price(source, order)
   if source.kind == "inserter" then
     local min_unit_price = entities.inserter_min_unit_price(source.inserter_record)
@@ -312,8 +301,9 @@ local function reconcile_order_box(box_record, tick)
         )
       end
       refund_excess(box_record, source, order.item_name, delta)
-      entities.clear_inserter_pending(source.inserter_record)
-      box_record.tracked_item_count = inventory.get_item_count(order.item_name)
+      finish_delivery(source.inserter_record)
+      box_record.tracked_item_count = inventory.get_item_count(order.item_name) - remaining_delta
+      if remaining_delta > 0 then return reconcile_order_box(box_record, tick) end
       return should_watch
     end
   end
@@ -326,9 +316,10 @@ local function reconcile_order_box(box_record, tick)
   if settled_quantity <= 0 then
     refund_excess(box_record, source, order.item_name, delta)
     if source.kind == "inserter" then
-      entities.clear_inserter_pending(source.inserter_record)
+      finish_delivery(source.inserter_record)
     end
-    box_record.tracked_item_count = inventory.get_item_count(order.item_name)
+    box_record.tracked_item_count = inventory.get_item_count(order.item_name) - remaining_delta
+    if remaining_delta > 0 then return reconcile_order_box(box_record, tick) end
     return should_watch
   end
 
@@ -384,11 +375,23 @@ local function reconcile_order_box(box_record, tick)
   end
 
   if source.kind == "inserter" then
-    entities.clear_inserter_pending(source.inserter_record)
+    finish_delivery(source.inserter_record)
+    if order.status == "active" then
+      entities.set_inserter_budget(box_record, order, nearby_inserters)
+    else
+      entities.release_trade_box_budget(box_record)
+    end
   end
 
-  box_record.tracked_item_count = inventory.get_item_count(order.item_name)
+  box_record.tracked_item_count = inventory.get_item_count(order.item_name) - remaining_delta
+  if remaining_delta > 0 then return reconcile_order_box(box_record, tick) end
   return should_watch
+end
+
+reconcile_order_box = function(box_record, tick)
+  local watch = reconcile_order_box_impl(box_record, tick)
+  if box_record.entity.valid then entities.snapshot_box_inventory(box_record) end
+  return watch
 end
 
 function trade.mark_box_dirty(box_or_id)
@@ -414,6 +417,12 @@ end
 
 function trade.mark_nearby_trade_boxes_dirty(inserter)
   for _, box_record in ipairs(entities.find_trade_box_records_near_inserter(inserter)) do
+    trade.mark_box_dirty(box_record.box_id)
+  end
+end
+
+function trade.mark_trade_boxes_in_inserter_area_dirty(inserter)
+  for _, box_record in ipairs(entities.find_trade_box_records_in_inserter_area(inserter)) do
     trade.mark_box_dirty(box_record.box_id)
   end
 end
@@ -444,15 +453,38 @@ function trade.clear_reconcile_queue()
 end
 
 function trade.note_inventory_change(player_index, tick)
-  player_record(player_index).last_inventory_change_tick = tick
+  local record = player_record(player_index)
+  record.last_inventory_change_tick = tick
+  if record.opened_trade_box_id then
+    local box = runtime_state.runtime().trade_boxes[record.opened_trade_box_id]
+    local order = orders.get_by_box_id(runtime_state.root().orders, record.opened_trade_box_id)
+    local player = game.get_player(player_index)
+    local inventory = player and player.valid and player.get_main_inventory()
+    if inventory and order then
+      local count = inventory.get_item_count(order.item_name)
+      local previous = record.context_inventory_count
+      if previous and record.context_inventory_item == order.item_name and previous > count and box and box.entity.valid then
+        trade.note_manual_insertion(player_index, box.entity, order.item_name, previous - count, tick)
+      end
+      record.context_inventory_count = count
+      record.context_inventory_item = order.item_name
+    end
+    trade.mark_box_dirty(record.opened_trade_box_id)
+  end
 end
 
 function trade.note_trade_box_context(player_index, box_entity)
   local record = player_record(player_index)
   if box_entity and box_entity.valid and box_entity.name == constants.entity_name then
     record.opened_trade_box_id = util.id_key(box_entity.unit_number)
+    local order = orders.get_by_box_id(runtime_state.root().orders, record.opened_trade_box_id)
+    local player = game.get_player(player_index)
+    local inventory = player and player.valid and player.get_main_inventory()
+    record.context_inventory_item = order and order.item_name
+    record.context_inventory_count = inventory and order and inventory.get_item_count(order.item_name) or nil
   else
     record.opened_trade_box_id = nil
+    record.context_inventory_count = nil
   end
 end
 
@@ -478,32 +510,59 @@ function trade.handle_player_drop_into_entity(event)
     return
   end
 
+  local box_id = util.id_key(event.entity.unit_number)
   local root = runtime_state.root()
-  local order = orders.get_by_box_id(root.orders, util.id_key(event.entity.unit_number))
+  local order = orders.get_by_box_id(root.orders, box_id)
   if not order then
     return
+  end
+
+  local record = runtime_state.runtime().trade_boxes[box_id]
+  if not record then
+    record = entities.register_trade_box(event.entity)
+    if record then
+      -- This event always represents a newly-inserted item, so if tracking was
+      -- missing we need to back off one unit instead of snapshotting the
+      -- post-insert inventory and erasing the delta.
+      record.tracked_item_count = math.max(0, (record.tracked_item_count or 0) - 1)
+    end
   end
 
   trade.note_manual_insertion(event.player_index, event.entity, order.item_name, 1, event.tick)
   trade.note_inventory_change(event.player_index, event.tick)
-  reconcile_order_box(entities.register_trade_box(event.entity), event.tick)
+  reconcile_order_box(record, event.tick)
 end
 
 function trade.handle_player_fast_transfer(event)
-  if not event.entity or not event.entity.valid or event.entity.name ~= constants.entity_name or not event.from_player then
+  if not event.entity or not event.entity.valid or event.entity.name ~= constants.entity_name then
     return
   end
 
-  local record = entities.register_trade_box(event.entity)
-  local order = orders.get_by_box_id(runtime_state.root().orders, record.box_id)
+  -- Factorio fires this for both player->entity and entity->player transfers.
+  -- We only treat positive deltas as a sale, but both directions must reconcile
+  -- so tracked_item_count stays aligned after manual withdrawals.
+  local box_id = util.id_key(event.entity.unit_number)
+  local runtime = runtime_state.runtime()
+  local record = runtime.trade_boxes[box_id]
+  local order = orders.get_by_box_id(runtime_state.root().orders, box_id)
   if not order then
     return
+  end
+
+  if not record then
+    record = entities.register_trade_box(event.entity)
+    if record and event.from_player then
+      -- If a deposit arrives before the box was tracked for some reason, treat
+      -- the current matching inventory as newly inserted so the sale still
+      -- settles instead of being swallowed by a fresh snapshot.
+      record.tracked_item_count = 0
+    end
   end
 
   local inventory = box_inventory(record)
   local current_count = inventory.get_item_count(order.item_name)
   local delta = current_count - (record.tracked_item_count or 0)
-  if delta > 0 then
+  if delta > 0 and event.from_player then
     trade.note_manual_insertion(event.player_index, event.entity, order.item_name, delta, event.tick)
   end
   trade.note_inventory_change(event.player_index, event.tick)

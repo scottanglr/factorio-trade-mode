@@ -1,4 +1,23 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.3.0
+Date: 2026-12-02
+  Bugfixes:
+    - Preserve inserter settings on rotation and restore them when a trade order releases its budget.
+    - Clean up trade boxes and inserters removed without a script-raised destruction event.
+  Optimizations:
+    - Share one nearby entity search between incoming and outgoing inserter checks.
+---------------------------------------------------------------------------------------------------
+Version: 0.2.1
+Date: 2026-11-30
+  Changes:
+    - Updated the Factorio 2.1 build to use Factorio Charts 1.3.0 and migrated chart backgrounds in existing saves.
+---------------------------------------------------------------------------------------------------
+Version: 0.2.0
+Date: 2026-11-30
+  Changes:
+    - Updated the release to Factorio 2.1 with optional Space Age support.
+    - Kept higher-quality items out of normal-quality order settlement and refunds.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.0
 Date: 2026-04-16
   Major Features:

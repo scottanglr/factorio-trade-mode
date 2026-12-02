@@ -6,13 +6,17 @@ import luaparse from "luaparse";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "..");
-const runtimeApiPath = path.join(repoRoot, "factorio-game", "doc-html", "runtime-api.json");
-const prototypeApiPath = path.join(repoRoot, "factorio-game", "doc-html", "prototype-api.json");
+const apiDocsRoot = process.env.FACTORIO_API_DOCS
+  ? path.resolve(process.env.FACTORIO_API_DOCS)
+  : path.join(repoRoot, "factorio-game", "doc-html");
+const runtimeApiPath = path.join(apiDocsRoot, "runtime-api.json");
+const prototypeApiPath = path.join(apiDocsRoot, "prototype-api.json");
 
 const excludedNames = new Set([
   ".git",
   ".github",
   ".npm-cache",
+  "dist",
   "factorio-game",
   "node_modules",
 ]);
@@ -151,7 +155,7 @@ async function main() {
             formatIssue(
               filePath,
               node.loc?.start?.line ?? 1,
-              `Unknown ${baseName} member "${memberName}" for Factorio 2.0 docs.`,
+              `Unknown ${baseName} member "${memberName}" for Factorio ${runtimeApi.application_version} docs.`,
             ),
           );
         }

@@ -74,8 +74,9 @@ Inserter minimum acceptable price is the supplier-side anti-tamper guard:
 
 The mod tries to stop automated over-delivery before it happens:
 
-- Nearby inserters are budget-limited when an order is active.
-- If the buyer's force wallet cannot afford the held stack, the inserter can be disabled by script.
+- Nearby inserters are capped to the affordable pickup size while an order is active.
+- Stack-capable inserters can move a full natural stack when the buyer can afford it, or only the affordable portion when they cannot.
+- If the buyer's wallet cannot afford even the next unit at the current order price, the inserter can be disabled by script.
 - If the buyer cannot afford a delivery that still arrives, the items are refunded instead of being silently consumed.
 
 ## Price Locking During Delivery

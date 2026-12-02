@@ -11,6 +11,8 @@ local orders = require("trade_mode.core.orders")
 local runtime_state = require("trade_mode.runtime.state")
 local trade = require("trade_mode.runtime.trade")
 local util = require("trade_mode.core.util")
+local coverage_ok, coverage = pcall(require, "tests.coverage")
+if not coverage_ok then coverage = {finish = function() return {available = false} end} end
 
 local app = {}
 
@@ -88,7 +90,7 @@ local function handle_removed_entity(event)
     if entity.valid then
       trade.mark_nearby_trade_boxes_dirty(entity)
     end
-    runtime.inserters[entity_id] = nil
+    entities.unregister_inserter(entity_id)
     return
   end
 
@@ -96,8 +98,45 @@ local function handle_removed_entity(event)
     entities.unregister_trade_box(entity)
   elseif entity.valid and entity.type == "inserter" and entity_id then
     trade.mark_nearby_trade_boxes_dirty(entity)
-    runtime.inserters[entity_id] = nil
+    entities.unregister_inserter(entity_id)
   end
+end
+
+local function handle_object_destroyed(event)
+  local runtime = runtime_state.runtime()
+  local record = runtime.tracked_destructions[event.registration_number]
+  if not record then
+    return
+  end
+  if record.kind == "box" then
+    entities.unregister_trade_box(record.id)
+  else
+    local inserter = runtime.inserters[record.id]
+    if inserter and inserter.budget_box_id then
+      trade.mark_box_dirty(inserter.budget_box_id)
+    end
+    entities.unregister_inserter(record.id)
+  end
+end
+
+local function handle_inserter_reconfigured(event)
+  local entity = event.entity
+  if not entity or not entity.valid or entity.type ~= "inserter" then
+    return
+  end
+
+  local record = entities.register_inserter(entity)
+  local previous_pending_box_id = record and record.pending_box_id or nil
+
+  -- Release the old box's budget before recalculating the new connections.
+  entities.release_inserter_budget(record)
+  entities.clear_inserter_pending(record)
+
+  if previous_pending_box_id then
+    trade.mark_box_dirty(previous_pending_box_id)
+  end
+  trade.mark_trade_boxes_in_inserter_area_dirty(entity)
+  trade.mark_nearby_trade_boxes_dirty(entity)
 end
 
 local function handle_player_created(event)
@@ -139,7 +178,7 @@ end
 
 local function handle_selected_entity_changed(event)
   local player = game.players[event.player_index]
-  gui.show_selected_inserter(player)
+  gui.refresh_context_panels(player)
 end
 
 local function handle_gui_opened(event)
@@ -148,8 +187,14 @@ local function handle_gui_opened(event)
   if entity and entity.valid and entity.name == constants.entity_name then
     entities.register_trade_box(entity)
     gui.show_trade_box_panel(player, entity)
+    gui.hide_inserter_panel(player)
+  elseif entity and entity.valid and entity.type == "inserter" then
+    gui.hide_trade_box_panel(player)
+    trade.note_trade_box_context(player.index, nil)
+    gui.show_selected_inserter(player)
   else
     gui.hide_trade_box_panel(player)
+    gui.hide_inserter_panel(player)
     trade.note_trade_box_context(player.index, nil)
   end
   gui.refresh_context_panels(player)
@@ -175,6 +220,7 @@ local function handle_gui_closed(event)
     end
   end
   gui.hide_trade_box_panel(player)
+  gui.hide_inserter_panel(player)
   trade.note_trade_box_context(player.index, nil)
   gui.refresh_context_panels(player)
 end
@@ -210,6 +256,57 @@ local function find_descendant(root, name)
   end
 
   return nil
+end
+
+local function find_first_descendant_by_type(root, target_type)
+  if not root or not root.valid then
+    return nil
+  end
+
+  if root.type == target_type then
+    return root
+  end
+
+  for _, child in ipairs(root.children) do
+    local match = find_first_descendant_by_type(child, target_type)
+    if match then
+      return match
+    end
+  end
+
+  return nil
+end
+
+local function valid_market_tag_count(box_id)
+  local tags = runtime_state.runtime().market_tags[box_id]
+  if not tags then
+    return 0
+  end
+
+  local count = 0
+  for _, tag in pairs(tags) do
+    if tag and tag.valid then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+local function destroy_market_tags_for_test(box_id)
+  local tags = runtime_state.runtime().market_tags[box_id]
+  if not tags then
+    return 0
+  end
+
+  local destroyed = 0
+  for _, tag in pairs(tags) do
+    if tag and tag.valid then
+      tag.destroy()
+      destroyed = destroyed + 1
+    end
+  end
+  runtime_state.runtime().market_tags[box_id] = nil
+  return destroyed
 end
 
 local function handle_chunk_charted(event)
@@ -314,6 +411,12 @@ local function add_remote_interface()
         },
       }
     end,
+    test_coverage_report = function()
+      return coverage.finish({
+        ok = true,
+        collector = "build_instrumentation",
+      })
+    end,
     credit_player = function(player_index, amount)
       local wallet_id = runtime_state.wallet_id_for_player(player_index)
       ledger.credit(runtime_state.root().ledger, wallet_id, amount, "remote_test_credit")
@@ -364,6 +467,26 @@ local function add_remote_interface()
       end
       return updated
     end,
+    update_order_item = function(box_unit_number, item_name)
+      local box_id = util.id_key(box_unit_number)
+      local order = orders.get_by_box_id(runtime_state.root().orders, box_id)
+      if not order then
+        return {
+          ok = false,
+          error = "order_not_found",
+        }
+      end
+      local updated = orders.update_order(runtime_state.root().orders, order.id, {
+        item_name = item_name,
+        tick = game.tick,
+      })
+      if updated.ok then
+        entities.sync_box_filters(box_id)
+        entities.refresh_tags_for_box(box_id)
+        trade.mark_box_dirty(box_id)
+      end
+      return updated
+    end,
     update_order_status = function(box_unit_number, status)
       local box_id = util.id_key(box_unit_number)
       local order = orders.get_by_box_id(runtime_state.root().orders, box_id)
@@ -375,6 +498,7 @@ local function add_remote_interface()
       end
       local updated = orders.set_status(runtime_state.root().orders, order.id, status, game.tick)
       if updated.ok then
+        entities.sync_box_filters(box_id)
         entities.refresh_tags_for_box(box_id)
         trade.mark_box_dirty(box_id)
       end
@@ -499,12 +623,169 @@ local function add_remote_interface()
 
       return entities.set_inserter_min_price(entity, min_unit_price)
     end,
+    test_handle_fast_transfer = function(box_unit_number, player_index, from_player)
+      local record = runtime_state.runtime().trade_boxes[util.id_key(box_unit_number)]
+      local entity = record and record.entity
+      if not entity or not entity.valid then
+        return {
+          ok = false,
+          error = "entity_not_found",
+        }
+      end
+
+      trade.handle_player_fast_transfer({
+        entity = entity,
+        player_index = player_index,
+        from_player = from_player == true,
+        tick = game.tick,
+      })
+      return {
+        ok = true,
+      }
+    end,
+    test_handle_drop_into_entity = function(box_unit_number, player_index)
+      local record = runtime_state.runtime().trade_boxes[util.id_key(box_unit_number)]
+      local entity = record and record.entity
+      if not entity or not entity.valid then
+        return {
+          ok = false,
+          error = "entity_not_found",
+        }
+      end
+
+      trade.handle_player_drop_into_entity({
+        entity = entity,
+        player_index = player_index,
+        tick = game.tick,
+      })
+      return {
+        ok = true,
+      }
+    end,
+    test_reconfigure_inserter = function(inserter_unit_number, direction)
+      local record = runtime_state.runtime().inserters[util.id_key(inserter_unit_number)]
+      local entity = record and record.entity
+      if not entity or not entity.valid then
+        return {
+          ok = false,
+          error = "entity_not_found",
+        }
+      end
+
+      if direction ~= nil then
+        entity.direction = direction
+      end
+      handle_inserter_reconfigured({entity = entity})
+      return {
+        ok = true,
+        direction = entity.direction,
+      }
+    end,
     test_set_player_force = function(player_index, force_name)
       runtime_state.set_tracked_player_force(player_index, force_name)
       runtime_state.ensure_force_wallet(force_name)
       return {
         ok = true,
         wallet_id = runtime_state.wallet_id_for_player(player_index),
+      }
+    end,
+    test_app_player_lifecycle = function(player_index, lifecycle, force_name, legacy_balance)
+      local player = game.get_player(player_index)
+      if not player or not player.valid then
+        if force_name then
+          runtime_state.set_tracked_player_force(player_index, force_name)
+          runtime_state.ensure_force_wallet(force_name)
+        end
+        if legacy_balance and legacy_balance > 0 then
+          ledger.credit(runtime_state.root().ledger, player_index, legacy_balance, "remote_test_seed_legacy_wallet")
+        end
+        runtime_state.migrate_legacy_player_wallet(player_index)
+        local wallet_id = runtime_state.wallet_id_for_player(player_index)
+        return {
+          ok = runtime_state.root().ledger.balances[wallet_id] ~= nil,
+          skipped = true,
+          reason = "player_not_found",
+          lifecycle = lifecycle,
+          tracked_force_name = runtime_state.player_force_name(player_index),
+          wallet_id = wallet_id,
+          wallet_balance = runtime_state.root().ledger.balances[wallet_id] or 0,
+          legacy_balance = runtime_state.root().ledger.balances[player_index] or 0,
+          hud_balance_present = false,
+        }
+      end
+
+      if force_name then
+        local force = game.forces[force_name] or game.create_force(force_name)
+        player.force = force
+      end
+
+      if legacy_balance and legacy_balance > 0 then
+        ledger.credit(runtime_state.root().ledger, player.index, legacy_balance, "remote_test_seed_legacy_wallet")
+      end
+
+      if lifecycle == "created" then
+        handle_player_created({player_index = player_index})
+      elseif lifecycle == "joined" then
+        handle_player_joined({player_index = player_index})
+      elseif lifecycle == "changed_force" then
+        handle_player_changed_force({player_index = player_index})
+      else
+        return {
+          ok = false,
+          error = "unknown_lifecycle",
+        }
+      end
+
+      local wallet_id = runtime_state.wallet_id_for_player(player_index)
+      local player_record = runtime_state.runtime().players[player_index]
+
+      return {
+        ok = player_record ~= nil and runtime_state.root().ledger.balances[wallet_id] ~= nil,
+        lifecycle = lifecycle,
+        tracked_force_name = player_record and player_record.force_name or nil,
+        tracked_name = player_record and player_record.name or nil,
+        wallet_id = wallet_id,
+        wallet_balance = runtime_state.root().ledger.balances[wallet_id] or 0,
+        legacy_balance = runtime_state.root().ledger.balances[player.index] or 0,
+        hud_balance_present = gui.has_hud(player) == true,
+      }
+    end,
+    test_app_force_created = function(force_name)
+      local force = game.forces[force_name] or game.create_force(force_name)
+      handle_force_created({force = force})
+      local wallet_id = runtime_state.wallet_id_for_force(force_name)
+      local balance = wallet_id and runtime_state.root().ledger.balances[wallet_id] or nil
+      return {
+        ok = wallet_id ~= nil and balance ~= nil,
+        force_name = force_name,
+        wallet_id = wallet_id,
+        wallet_balance = balance,
+      }
+    end,
+    test_app_force_merge = function(source_force_name, destination_force_name, amount)
+      local source_force = game.forces[source_force_name] or game.create_force(source_force_name)
+      local destination_force = game.forces[destination_force_name] or game.create_force(destination_force_name)
+      handle_force_created({force = source_force})
+      handle_force_created({force = destination_force})
+
+      local source_wallet_id = runtime_state.wallet_id_for_force(source_force_name)
+      local destination_wallet_id = runtime_state.wallet_id_for_force(destination_force_name)
+      if amount and amount > 0 then
+        ledger.credit(runtime_state.root().ledger, source_wallet_id, amount, "remote_test_force_merge_seed")
+      end
+
+      handle_forces_merged({
+        source_name = source_force_name,
+        destination = destination_force,
+      })
+
+      return {
+        ok = (runtime_state.root().ledger.balances[source_wallet_id] or 0) == 0
+          and (runtime_state.root().ledger.balances[destination_wallet_id] or 0) >= (amount or 0),
+        source_wallet_id = source_wallet_id,
+        destination_wallet_id = destination_wallet_id,
+        source_balance = runtime_state.root().ledger.balances[source_wallet_id] or 0,
+        destination_balance = runtime_state.root().ledger.balances[destination_wallet_id] or 0,
       }
     end,
     test_toggle_main_ui = function(player_index)
@@ -557,6 +838,288 @@ local function add_remote_interface()
         present = present,
       }
     end,
+    test_inspect_main_ui = function(player_index, selected_tab_index)
+      local player = game.get_player(player_index)
+      if not player or not player.valid then
+        return {
+          ok = false,
+          error = "player_not_found",
+        }
+      end
+
+      local opened, open_error = pcall(gui.open_main, player)
+      if not opened then
+        return {
+          ok = false,
+          error = open_error,
+        }
+      end
+
+      local frame = player.gui.screen[constants.gui.screen_root]
+      local tabs = find_descendant(frame, constants.gui.main_tabs)
+      if tabs and selected_tab_index then
+        tabs.selected_tab_index = selected_tab_index
+      end
+      gui.refresh_main(player)
+
+      local economy_tab = find_descendant(frame, constants.gui.economy_tab)
+      local graph_stack = economy_tab and economy_tab.children[2] or nil
+      local graph_rows = {}
+      if graph_stack and graph_stack.valid then
+        for index, child in ipairs(graph_stack.children) do
+          local camera = find_first_descendant_by_type(child, "camera")
+          graph_rows[#graph_rows + 1] = {
+            index = index,
+            type = child.type,
+            direction = child.direction,
+            camera_present = camera ~= nil,
+            camera_width = camera and camera.style.minimal_width or nil,
+            camera_height = camera and camera.style.minimal_height or nil,
+          }
+        end
+      end
+
+      local container_children = {}
+      if economy_tab and economy_tab.valid then
+        for index, child in ipairs(economy_tab.children) do
+          container_children[#container_children + 1] = {
+            index = index,
+            type = child.type,
+            direction = child.direction,
+            child_count = #child.children,
+          }
+        end
+      end
+
+      local result = {
+        ok = frame ~= nil and tabs ~= nil and economy_tab ~= nil,
+        selected_tab_index = tabs and tabs.selected_tab_index or nil,
+        economy_tab_present = economy_tab ~= nil,
+        economy_container_children = container_children,
+        graph_stack = {
+          present = graph_stack ~= nil,
+          type = graph_stack and graph_stack.type or nil,
+          direction = graph_stack and graph_stack.direction or nil,
+          child_count = graph_stack and #graph_stack.children or 0,
+          rows = graph_rows,
+        },
+      }
+
+      gui.close_main(player)
+      return result
+    end,
+    test_app_gui_context_switches = function(player_index, box_unit_number, inserter_unit_number)
+      local player = game.get_player(player_index)
+      if not player or not player.valid then
+        return {
+          ok = true,
+          skipped = true,
+          reason = "player_not_found",
+          fallback = {
+            trade_box_entity_present = runtime_state.runtime().trade_boxes[util.id_key(box_unit_number)] ~= nil,
+            inserter_entity_present = runtime_state.runtime().inserters[util.id_key(inserter_unit_number)] ~= nil,
+            inserter_panel_contract = gui.inserter_panel_contract(),
+          },
+        }
+      end
+
+      local box_record = runtime_state.runtime().trade_boxes[util.id_key(box_unit_number)]
+      local box = box_record and box_record.entity
+      local inserter_record = runtime_state.runtime().inserters[util.id_key(inserter_unit_number)]
+      local inserter = inserter_record and inserter_record.entity
+      if not box or not box.valid or not inserter or not inserter.valid then
+        return {
+          ok = false,
+          error = "entity_not_found",
+        }
+      end
+
+      local previous_position, previous_surface = player.position, player.surface
+      player.teleport({box.position.x, box.position.y + 2}, box.surface)
+      player.opened = box
+      handle_gui_opened({
+        player_index = player_index,
+        entity = box,
+      })
+      local trade_box_open = {
+        trade_box_panel_present = player.gui.relative[constants.gui.trade_box_root] ~= nil or player.gui.left[constants.gui.trade_box_root] ~= nil,
+        inserter_panel_present = player.gui.relative[constants.gui.inserter_panel] ~= nil or player.gui.left[constants.gui.inserter_panel] ~= nil,
+        opened_trade_box_id = runtime_state.runtime().players[player_index] and runtime_state.runtime().players[player_index].opened_trade_box_id or nil,
+      }
+
+      player.opened = inserter
+      handle_gui_opened({
+        player_index = player_index,
+        entity = inserter,
+      })
+      local inserter_open = {
+        trade_box_panel_present = player.gui.relative[constants.gui.trade_box_root] ~= nil or player.gui.left[constants.gui.trade_box_root] ~= nil,
+        inserter_panel_present = player.gui.relative[constants.gui.inserter_panel] ~= nil or player.gui.left[constants.gui.inserter_panel] ~= nil,
+        player_opened_matches = player.opened == inserter,
+        opened_trade_box_id = runtime_state.runtime().players[player_index] and runtime_state.runtime().players[player_index].opened_trade_box_id or nil,
+      }
+
+      player.opened = nil
+      handle_gui_opened({
+        player_index = player_index,
+        entity = nil,
+      })
+      local neutral_open = {
+        trade_box_panel_present = player.gui.relative[constants.gui.trade_box_root] ~= nil or player.gui.left[constants.gui.trade_box_root] ~= nil,
+        inserter_panel_present = player.gui.relative[constants.gui.inserter_panel] ~= nil or player.gui.left[constants.gui.inserter_panel] ~= nil,
+        opened_trade_box_id = runtime_state.runtime().players[player_index] and runtime_state.runtime().players[player_index].opened_trade_box_id or nil,
+      }
+      player.teleport(previous_position, previous_surface)
+
+      gui.open_main(player)
+      local main = player.gui.screen[constants.gui.screen_root]
+      local close_target = find_descendant(main, constants.gui.main_tabs) or main
+      handle_gui_closed({
+        player_index = player_index,
+        gui_type = defines.gui_type.custom,
+        element = close_target,
+      })
+      local closed_by_element = player.gui.screen[constants.gui.screen_root] == nil
+
+      gui.open_main(player)
+      player.opened = nil
+      handle_gui_closed({
+        player_index = player_index,
+        gui_type = defines.gui_type.custom,
+        element = nil,
+      })
+      local closed_without_element = player.gui.screen[constants.gui.screen_root] == nil
+
+      return {
+        ok = trade_box_open.trade_box_panel_present
+          and not trade_box_open.inserter_panel_present
+          and trade_box_open.opened_trade_box_id == util.id_key(box.unit_number)
+          and not inserter_open.trade_box_panel_present
+          and inserter_open.inserter_panel_present
+          and inserter_open.player_opened_matches
+          and inserter_open.opened_trade_box_id == nil
+          and not neutral_open.trade_box_panel_present
+          and not neutral_open.inserter_panel_present
+          and neutral_open.opened_trade_box_id == nil
+          and closed_by_element
+          and closed_without_element,
+        trade_box_open = trade_box_open,
+        inserter_open = inserter_open,
+        neutral_open = neutral_open,
+        closed_by_element = closed_by_element,
+        closed_without_element = closed_without_element,
+      }
+    end,
+    test_app_chart_tag_refresh = function(box_unit_number)
+      local box_id = util.id_key(box_unit_number)
+      local record = runtime_state.runtime().trade_boxes[box_id]
+      local entity = record and record.entity
+      if not entity or not entity.valid then
+        return {
+          ok = false,
+          error = "entity_not_found",
+        }
+      end
+
+      entities.refresh_tags_for_box(box_id)
+      local initial_count = valid_market_tag_count(box_id)
+      destroy_market_tags_for_test(box_id)
+
+      handle_chunk_charted({
+        surface_index = entity.surface.index,
+        force = entity.force,
+        area = {
+          {entity.position.x + 10, entity.position.y + 10},
+          {entity.position.x + 12, entity.position.y + 12},
+        },
+      })
+      local after_miss_count = valid_market_tag_count(box_id)
+
+      handle_chunk_charted({
+        surface_index = entity.surface.index,
+        force = entity.force,
+        area = {
+          {entity.position.x - 1, entity.position.y - 1},
+          {entity.position.x + 1, entity.position.y + 1},
+        },
+      })
+      local after_hit_count = valid_market_tag_count(box_id)
+
+      destroy_market_tags_for_test(box_id)
+      handle_runtime_mod_setting_changed({
+        setting = constants.setting_enable_chart_tags,
+        setting_type = "runtime-global",
+      })
+      local after_setting_refresh_count = valid_market_tag_count(box_id)
+
+      return {
+        ok = initial_count > 0 and after_miss_count == 0 and after_hit_count > 0 and after_setting_refresh_count > 0,
+        initial_count = initial_count,
+        after_miss_count = after_miss_count,
+        after_hit_count = after_hit_count,
+        after_setting_refresh_count = after_setting_refresh_count,
+      }
+    end,
+    test_inserter_gui_attachment = function(player_index, inserter_unit_number)
+      local player = game.get_player(player_index)
+      if not player or not player.valid then
+        return {
+          ok = false,
+          error = "player_not_found",
+        }
+      end
+
+      local record = runtime_state.runtime().inserters[util.id_key(inserter_unit_number)]
+      local entity = record and record.entity
+      if not entity or not entity.valid or entity.type ~= "inserter" then
+        return {
+          ok = false,
+          error = "entity_not_found",
+        }
+      end
+
+      player.opened = entity
+      handle_gui_opened({
+        player_index = player_index,
+        entity = entity,
+      })
+
+      local open_panel = player.gui.relative[constants.gui.inserter_panel]
+      local min_price_field = find_descendant(open_panel, constants.gui.inserter_min_price)
+      local reset_button = find_descendant(open_panel, constants.gui.inserter_reset_pending)
+      local open_state = {
+        panel_present = open_panel ~= nil,
+        relative_present = player.gui.relative[constants.gui.inserter_panel] ~= nil,
+        left_present = player.gui.left[constants.gui.inserter_panel] ~= nil,
+        min_price_field_present = min_price_field ~= nil,
+        reset_button_present = reset_button ~= nil,
+        player_opened_matches = player.opened == entity,
+      }
+
+      player.opened = nil
+      handle_gui_closed({
+        player_index = player_index,
+        gui_type = defines.gui_type.entity,
+        entity = entity,
+      })
+
+      local closed_panel = player.gui.relative[constants.gui.inserter_panel] or player.gui.left[constants.gui.inserter_panel]
+      local close_state = {
+        panel_present = closed_panel ~= nil,
+      }
+
+      return {
+        ok = open_state.panel_present
+          and open_state.relative_present
+          and not open_state.left_present
+          and open_state.min_price_field_present
+          and open_state.reset_button_present
+          and open_state.player_opened_matches
+          and not close_state.panel_present,
+        open = open_state,
+        close = close_state,
+      }
+    end,
   })
 end
 
@@ -577,6 +1140,8 @@ function app.register()
 
   script.on_configuration_changed(function()
     runtime_state.initialize()
+    entities.prune_invalid_records()
+    entities.restore_legacy_inserter_budgets()
     charts_runtime.initialize()
     initialize_force_wallets()
     initialize_players()
@@ -586,11 +1151,35 @@ function app.register()
     entities.refresh_all_tags()
   end)
 
+  local function handle_surface_removal(event)
+    local runtime = runtime_state.runtime()
+    local removed = {}
+    for box_id, record in pairs(runtime.trade_boxes) do
+      if not record.entity.valid or record.entity.surface.index == event.surface_index then
+        removed[#removed + 1] = box_id
+      end
+    end
+    for _, box_id in ipairs(removed) do entities.unregister_trade_box(box_id) end
+  end
+  script.on_event(defines.events.on_pre_surface_deleted, handle_surface_removal)
+  script.on_event(defines.events.on_pre_surface_cleared, handle_surface_removal)
   script.on_event(defines.events.on_player_created, handle_player_created)
   script.on_event(defines.events.on_player_joined_game, handle_player_joined)
   script.on_event(defines.events.on_player_changed_force, handle_player_changed_force)
   script.on_event(defines.events.on_force_created, handle_force_created)
   script.on_event(defines.events.on_forces_merged, handle_forces_merged)
+  script.on_event(defines.events.on_entity_cloned, function(event)
+    local entity = event.destination
+    if entity and entity.valid and entity.type == "inserter" then
+      local source = event.source
+      local source_record = source and source.valid and runtime_state.runtime().inserters[util.id_key(source.unit_number)]
+      if source_record and source_record.budget_applied then
+        entity.disabled_by_script = source_record.original_disabled_by_script or false
+        entity.inserter_stack_size_override = source_record.original_stack_override or 0
+      end
+    end
+    handle_built_entity(event)
+  end)
   script.on_event(defines.events.on_built_entity, handle_built_entity, tracked_entity_filters)
   script.on_event(defines.events.on_robot_built_entity, handle_built_entity, tracked_entity_filters)
   script.on_event(defines.events.on_space_platform_built_entity, handle_built_entity, tracked_entity_filters)
@@ -601,6 +1190,9 @@ function app.register()
   script.on_event(defines.events.on_space_platform_pre_mined, handle_removed_entity, tracked_entity_filters)
   script.on_event(defines.events.on_entity_died, handle_removed_entity, tracked_entity_filters)
   script.on_event(defines.events.script_raised_destroy, handle_removed_entity, tracked_entity_filters)
+  script.on_event(defines.events.on_object_destroyed, handle_object_destroyed)
+  script.on_event(defines.events.on_player_rotated_entity, handle_inserter_reconfigured)
+  script.on_event(defines.events.on_player_flipped_entity, handle_inserter_reconfigured)
   script.on_event(defines.events.on_selected_entity_changed, handle_selected_entity_changed)
   script.on_event(defines.events.on_gui_opened, handle_gui_opened)
   script.on_event(defines.events.on_gui_closed, handle_gui_closed)

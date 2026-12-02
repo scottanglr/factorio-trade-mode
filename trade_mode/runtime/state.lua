@@ -22,6 +22,7 @@ local function ensure_runtime(runtime_state)
   runtime_state.players = runtime_state.players or {}
   runtime_state.trade_boxes = runtime_state.trade_boxes or {}
   runtime_state.inserters = runtime_state.inserters or {}
+  runtime_state.tracked_destructions = runtime_state.tracked_destructions or {}
   runtime_state.manual_insertions = runtime_state.manual_insertions or {}
   runtime_state.dirty_trade_boxes = runtime_state.dirty_trade_boxes or {}
   runtime_state.dirty_trade_box_ids = runtime_state.dirty_trade_box_ids or {}
@@ -45,16 +46,11 @@ local function is_reserved_force(force_name)
   return force_name == "enemy" or force_name == "neutral"
 end
 
-local function is_default_player_force(force_name)
-  return force_name == "player"
-end
-
 local function force_wallet_id(force_name)
   if
     not force_name or
     force_name == "" or
-    is_reserved_force(force_name) or
-    is_default_player_force(force_name)
+    is_reserved_force(force_name)
   then
     return nil
   end
@@ -200,6 +196,22 @@ function state.migrate_legacy_player_wallet(player_index)
   end
 
   local root = state.root()
+  -- Existing obligations must follow the personal wallet into the team wallet.
+  for _, order in pairs(root.orders.by_id) do
+    if order.buyer_wallet_id == player_index then
+      order.buyer_wallet_id = wallet_id
+      order.force_name = state.player_force_name(player_index)
+    end
+  end
+  for _, contract in pairs(root.contracts.by_id) do
+    if contract.creator_id == player_index then
+      contract.creator_wallet_id = wallet_id
+      contract.force_name = state.player_force_name(player_index)
+    end
+    if contract.assignee_id == player_index then
+      contract.assignee_wallet_id = wallet_id
+    end
+  end
   local legacy_balance = ledger.get_balance(root.ledger, player_index)
   if legacy_balance <= 0 then
     return
@@ -223,6 +235,18 @@ function state.merge_force_wallets(source_force_name, destination_force_name)
   local root = state.root()
   ledger.create_account(root.ledger, source_wallet_id)
   ledger.create_account(root.ledger, destination_wallet_id)
+  for _, order in pairs(root.orders.by_id) do
+    if order.buyer_wallet_id == source_wallet_id then order.buyer_wallet_id = destination_wallet_id end
+    if order.force_name == source_force_name then order.force_name = destination_force_name end
+  end
+  for _, contract in pairs(root.contracts.by_id) do
+    if contract.creator_wallet_id == source_wallet_id then contract.creator_wallet_id = destination_wallet_id end
+    if contract.assignee_wallet_id == source_wallet_id then contract.assignee_wallet_id = destination_wallet_id end
+    if contract.force_name == source_force_name then contract.force_name = destination_force_name end
+  end
+  for _, player in pairs(root.runtime.players) do
+    if player.force_name == source_force_name then player.force_name = destination_force_name end
+  end
   local transferable = ledger.get_balance(root.ledger, source_wallet_id)
   if transferable <= 0 then
     return

@@ -32,6 +32,8 @@ jobs:
 
       - name: Commit updated config
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if git diff --quiet -- trade_mode/suggested-prices-config.lua trade_mode/suggested-prices-vanilla.lua trade_mode/suggested-prices-space-age.lua; then
             echo "No changes to commit"
@@ -41,5 +43,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add trade_mode/suggested-prices-config.lua trade_mode/suggested-prices-vanilla.lua trade_mode/suggested-prices-space-age.lua
+          before="$(git rev-parse HEAD)"
           git commit -m "chore: regenerate suggested prices configs"
           git push
+          gh api "repos/$GITHUB_REPOSITORY/dispatches" \
+            -f event_type=suggested-prices-committed \
+            -f "client_payload[ref]=$GITHUB_REF" \
+            -f "client_payload[before]=$before" \
+            -f "client_payload[after]=$(git rev-parse HEAD)"

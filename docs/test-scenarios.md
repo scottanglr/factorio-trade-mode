@@ -1,5 +1,15 @@
 # Deterministic Scenarios
 
+## Space Age
+
+With Space Age enabled in the test installation, run the focused scenario with Factorio 2.1:
+
+```text
+factorio --test-scenario factorio-trade-mode/space-age-tests --test-ticks 3
+```
+
+The log prints `SPACE_AGE_TRADE_TESTS_PASSED` after the scenario checks normal-quality bioflux sales and refunds on Gleba, higher-quality item handling, trade box placement rules on space platforms, and chart rendering and background migration with Factorio Charts 1.3.0.
+
 ## Scenario I
 
 - Name: Main UI opens and closes without runtime errors
@@ -16,7 +26,7 @@
 - Setup:
   - Credit buyer account 2 with 100 gold.
   - Create a trade box and a buy order for `iron-ore` at 10 gold.
-  - Insert 5 `iron-ore` through the player fast-transfer event path.
+  - Insert 5 `iron-ore`, record a manual supplier hint, and reconcile once.
 - Binary pass condition:
   - Seller balance increases by 50, buyer 2 balance becomes 50, and the trade box holds 5 `iron-ore`.
 
@@ -97,8 +107,8 @@
 - Name: Inserter price lock and supplier floor-price enforcement
 - Setup:
   - Create a burner inserter owned by seller `1`, and set inserter minimum acceptable price to `9`.
-  - Create an order `1 x iron-ore @ 10`, wait until the inserter is holding the stack, then lower the order to `1`.
-  - After first settlement, lower order price to `8`, feed one more ore, and wait for reconciliation.
+  - Create an order `1 x iron-ore @ 10` with two ore already waiting, then wait until the inserter is holding the first stack and lower the order to `1`.
+  - After first settlement, lower order price to `8` and wait for reconciliation with the extra ore still queued.
 - Binary pass condition:
   - The first in-flight inserter delivery settles at `10` (locked pickup price), then no second settlement happens below the inserter minimum.
 
@@ -110,3 +120,74 @@
   - Create a 25 gold contract, assign account 1, unassign it, assign it again, and pay it.
 - Binary pass condition:
   - Assignee account 1 gains 25 gold, creator account 22 ends on 35 gold, and payout returns `ok`.
+
+## Scenario M
+
+- Name: Fast-transfer withdrawal refreshes tracked counts for the next deposit
+- Setup:
+  - Create a funded order and settle an initial fast-transfer sale.
+  - Remove one matching item from the box through the entity-to-player fast-transfer path.
+  - Deposit one more matching item through the player-to-entity fast-transfer path.
+- Binary pass condition:
+  - The withdrawal refreshes tracked counts, the second deposit still settles, and the order ends with 3 total sold units.
+
+## Scenario N
+
+- Name: Dropped-item-into-entity settles immediately
+- Setup:
+  - Create a funded order for `1 x iron-ore @ 7`.
+  - Insert one item into the trade box and invoke the drop-into-entity event path.
+- Binary pass condition:
+  - Seller balance increases by 7, buyer balance drops by 7, and the order records exactly one sold unit.
+
+## Scenario O
+
+- Name: Paused orders reject fast-transfer deliveries without payout
+- Setup:
+  - Create and fund an order, then pause it.
+  - Fast-transfer one matching item into the box.
+- Binary pass condition:
+  - No payout occurs, the order stays paused with zero trade totals, and the item is refunded/spilled instead of being kept as a sale.
+
+## Scenario P
+
+- Name: Price updates wake inserter budgets
+- Setup:
+  - Create an order that is unaffordable at its initial unit price and wait for the nearby inserter to be script-disabled.
+  - Lower the order price to a value the buyer can afford.
+- Binary pass condition:
+  - The box is dirtied by the price update and the nearby inserter is re-enabled with an affordable stack limit.
+
+## Scenario Q
+
+- Name: Rotating an inserter away releases stale budget and rotating back reapplies it
+- Setup:
+  - Create an unfunded order so the nearby inserter becomes script-disabled.
+  - Rotate the inserter away from the trade box, then rotate it back toward the same box.
+- Binary pass condition:
+  - Rotating away clears the stale disabled state, and rotating back reapplies the budget restriction.
+
+## Scenario R
+
+- Name: Bulk inserter moves a multi-item stack when the buyer can afford it
+- Setup:
+  - Create a powered `bulk-inserter` feeding a trade box from a source chest.
+  - Fund the buyer for the full delivery and place 6 matching items in the source chest.
+  - Observe the held stack before settlement.
+- Binary pass condition:
+  - The bulk inserter picks up more than one item at once and the full 6-item delivery settles.
+
+## Scenario S
+
+- Name: Bulk inserter picks up only the affordable portion of a stack
+- Setup:
+  - Create a powered `bulk-inserter` feeding a trade box from a source chest.
+  - Fund the buyer for exactly 2 matching items while the source chest contains 6.
+  - Observe the held stack before settlement.
+- Binary pass condition:
+  - The bulk inserter holds exactly 2 items and only those 2 items settle.
+
+## Payment and wallet regression scenarios
+
+- `scenarios/review-payment-fixes/control.lua`: removing an inserter's held stack must not carry its old price to the next pickup; outgoing pickups must not hide unpaid items from refunds.
+- `scenarios/review-wallet-fixes/control.lua`: default-force members share a wallet; contract payouts follow an assignee changing teams; merging into the default force transfers gold and updates order wallet references.

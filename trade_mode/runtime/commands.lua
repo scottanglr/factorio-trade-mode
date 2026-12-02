@@ -78,9 +78,7 @@ end
 local function force_contracts(force_name)
   local visible = {}
   for _, contract in ipairs(contracts.list_all(root().contracts)) do
-    if not force_name or runtime_state.contract_force_name(contract) == force_name then
-      visible[#visible + 1] = contract
-    end
+    visible[#visible + 1] = contract
   end
   return visible
 end

@@ -10,7 +10,8 @@ This page collects the practical limits and expectations that matter during real
 - Only `active` orders settle deliveries.
 - `Paused` orders remain visible but do not process payouts.
 - `Cancelled` orders are removed from the live box slot.
-- The box inventory is filtered to the ordered item while an order exists.
+- The box inventory is filtered to the normal-quality version of the ordered item while an order exists, including when Space Age is enabled.
+- In Space Age, build trade boxes on planets. Trade boxes follow the same placement rules as steel chests.
 
 ## Delivery Rules
 

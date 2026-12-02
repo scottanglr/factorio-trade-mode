@@ -13,7 +13,7 @@ function util.shallow_copy(input)
 end
 
 function util.is_integer(value)
-  return type(value) == "number" and value == math.floor(value)
+  return type(value) == "number" and value < math.huge and value > -math.huge and value == math.floor(value)
 end
 
 function util.is_non_negative_integer(value)

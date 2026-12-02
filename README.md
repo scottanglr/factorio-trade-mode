@@ -1,6 +1,6 @@
 # Factorio Trade Mode
 
-Trade-focused multiplayer economy for Factorio 2.0 with:
+Trade-focused multiplayer economy for Factorio 2.1, with or without Space Age:
 
 - Trade boxes that settle buy orders automatically
 - Global contracts with assign/unassign and creator-authorized payout
@@ -12,37 +12,23 @@ Trade-focused multiplayer economy for Factorio 2.0 with:
 
 ## Install
 
-### Easiest option: GitHub release
+### Windows installer and updater
 
-1. Download the latest release zip from the repository's [Releases](../../releases) page.
-2. Put that zip into your Factorio `mods` folder.
-3. Start Factorio and enable `Factorio Trade Mode` in the in-game Mods list if needed.
+1. Download `trade-mode-bundle_<version>.zip` from [GitHub Releases](../../releases/latest) or get a copy from the host.
+2. Close Factorio, extract the bundle in Downloads, and double-click `update-trade-mode.bat`. It installs and enables Trade Mode and Factorio Charts in `%AppData%\Factorio\mods`.
+3. For future updates, close Factorio and run `update-trade-mode.bat` from the `mods` folder. It installs both mods from the latest GitHub release.
 
-Common `mods` folder locations:
+For a portable Windows install, open PowerShell in the extracted bundle and run `.\update-trade-mode.bat -ModsDir "C:\path\to\Factorio\mods"`. Future runs from that `mods` folder keep using the same location.
 
-- Windows: `%AppData%\Factorio\mods`
-- Factorio portable install: `<Factorio folder>\mods`
+### Manual install
 
-The release zip is built as a normal Factorio mod package, so you can leave it zipped.
+Extract the outer bundle and copy its two mod ZIPs into your Factorio `mods` folder. Leave both inner ZIPs intact. Enable **Factorio Trade Mode** and **Factorio Charts** in Factorio's Mods menu. Space Age is optional.
 
-### Optional: extracted install with one-click updating
+### Build a distribution
 
-If you want to use the included updater:
+On Windows, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1` to build the bundle and both mod ZIPs in `dist`.
 
-1. Extract the release zip into your Factorio `mods` folder.
-2. Open the extracted mod folder.
-3. Run `trade_mode/auto-update.bat` to pull the newest GitHub release into that folder.
-4. Optional: run root `auto-update.bat` instead; it is a wrapper that calls `trade_mode/auto-update.bat`.
-
-This is meant for Windows players who prefer an unpacked mod folder instead of replacing zip files by hand.
-
-Release zips include only the distributable mod files (`info.json`, `control.lua`, `data.lua`, `settings.lua`, `changelog.txt`, `locale/`, `prototypes/`, `trade_mode/`, and updater scripts). Dev/test files are excluded.
-
-### Dependency notes for players
-
-- This mod now depends on `factorio-charts` for economy graph rendering.
-- Install/update both mods with the in-game mod manager, or place both zip/folder mods in your `mods` directory.
-- Runtime helper modules for business logic are still bundled inside `trade_mode/` and ship in this release zip.
+The GitHub release workflow builds each pushed commit into its own folder inside the **dist** Actions artifact. The current tip of `main` also gets a GitHub release with the installer bundle and the individual mod ZIPs.
 
 ## For Players
 
@@ -94,3 +80,13 @@ Release zips include only the distributable mod files (`info.json`, `control.lua
   - `npm run test:factorio`
 
 `npm test` expects a portable Factorio install under `factorio-game/`, builds the mod into `factorio-game/mods`, converts the deterministic scenario into a save with `--scenario2map`, then runs that save with `--load-game --until-tick`. The structured scenario report is emitted to stdout, which makes it safe to run headlessly without GUI prompts.
+
+Local builds use a Factorio 2.0 manifest when the build target contains Factorio 2.0 game data. The build keeps the enabled mod list, so enable the DLC in the test installation to test with Space Age.
+
+Run the player-backed Factorio 2.1 and Space Age scenarios with a Factorio 2.1.24+ executable that includes Space Age data and a Factorio Charts 1.3.0 directory or ZIP:
+
+```text
+npm run test:factorio:2.1 -- "<Factorio executable>" "<Factorio Charts directory or ZIP>"
+```
+
+The release workflow runs Lua validation before publishing. Set `RUN_FACTORIO_GAME_TESTS` to `'true'` in the workflow to also run the scenarios and load the packaged ZIP. The workflow adds the run number to the patch version in the staged manifest and changelog, then tags the release with that version.

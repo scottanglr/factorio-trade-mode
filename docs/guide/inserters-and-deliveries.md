@@ -40,8 +40,9 @@ For nearby inserters feeding an active trade box:
 
 - The mod watches for held stacks that match the current order item.
 - It tracks which box the inserter appears to be serving.
-- It limits stack size based on what the buyer can currently afford.
-- It can temporarily disable an inserter if the buyer has no budget for its held stack.
+- It caps each automated pickup to what the buyer can currently afford.
+- Stack-capable inserters can still move a full stack when the buyer can pay for it, or a partial stack when they cannot.
+- It can temporarily disable an inserter if the buyer cannot afford even the next unit.
 
 These safeguards help keep automated trading from burning items on unaffordable deliveries.
 

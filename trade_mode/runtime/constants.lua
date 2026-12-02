@@ -52,6 +52,7 @@ local constants = {
     inserter_min_price = "trade_mode_inserter_min_price",
     inserter_min_price_save = "trade_mode_inserter_min_price_save",
     inserter_reset_pending = "trade_mode_inserter_reset_pending",
+    inserter_debug_toggle = "trade_mode_inserter_debug_toggle",
     inserter_feedback = "trade_mode_inserter_feedback",
   },
 

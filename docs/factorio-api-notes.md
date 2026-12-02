@@ -94,7 +94,7 @@ Factorio does not expose a single pre-insert chest event that gives both exact q
 ### Automated trade blocking
 
 - The documented `LuaEntity::disabled_by_script` inserter control plus `held_stack` / `pickup_target` / `drop_target` support lets the adapter prevent unaffordable automated deliveries before the item settles into the trade box in the normal case.
-- `LuaEntity::inserter_stack_size_override` is used as a conservative `1`-item cap while automated trading is enabled, so the runtime can avoid large in-flight overshoot and keep settlement deterministic.
+- `LuaEntity::inserter_stack_size_override` is used as a dynamic affordability cap while automated trading is enabled, so regular inserters stay at `1` while bulk inserters can move full or partial affordable stacks.
 
 ### Price tamper protection (inserter floor + in-flight lock)
 
@@ -118,7 +118,7 @@ Factorio does not expose a dedicated "item picked up by inserter" event with imm
 
 - [x] `LuaEntity::held_stack` used to capture and preserve in-flight delivery unit price.
 - [x] `LuaEntity::disabled_by_script` used to block new deliveries when order price is below inserter minimum.
-- [x] `LuaEntity::inserter_stack_size_override` used in documented reset-safe mode (`0` reset, `1` cap while enabled).
+- [x] `LuaEntity::inserter_stack_size_override` used in documented reset-safe mode (`0` reset, dynamic affordable cap while enabled).
 - [x] GUI edits use documented events and element types (`textfield` + `on_gui_text_changed`, button + `on_gui_click`).
 - [x] Integration tests cover:
   - locked in-flight price settlement despite later order price edits,

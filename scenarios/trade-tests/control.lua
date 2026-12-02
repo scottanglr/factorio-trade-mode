@@ -1,10 +1,14 @@
+local coverage = require("__factorio-trade-mode__.tests.coverage")
+local coverage_start = coverage.start()
 local constants = require("__factorio-trade-mode__.trade_mode.runtime.constants")
 local pure_suite = require("__factorio-trade-mode__.tests.pure_suite")
 local util = require("__factorio-trade-mode__.trade_mode.core.util")
 local ubi = require("__factorio-trade-mode__.trade_mode.core.ubi")
 local report_log_prefix = "TRADE_MODE_TEST_REPORT "
-local synthetic_seller_id = 1
+local synthetic_seller_id = 101
 local synthetic_inserter_overflow_seller_id = 3
+local synthetic_bulk_full_seller_id = 55
+local synthetic_bulk_partial_seller_id = 56
 
 local function add_result(name, ok, pass_condition, setup_steps, details)
   storage.test_state.results[#storage.test_state.results + 1] = {
@@ -36,6 +40,67 @@ end
 
 local function snapshot()
   return remote_call("state_snapshot")
+end
+
+local function merge_coverage_reports(left, right)
+  local merged = {
+    available = (left and left.available) or (right and right.available) or false,
+    start = (left and left.start) or (right and right.start) or {
+      ok = false,
+      error = "coverage_not_started",
+    },
+    files = {},
+    summary = {
+      executed_file_count = 0,
+      unique_executed_line_count = 0,
+      total_hit_count = 0,
+    },
+  }
+
+  local function merge_single(report)
+    if not report or type(report.files) ~= "table" then
+      return
+    end
+
+    for file_path, file_report in pairs(report.files) do
+      local target = merged.files[file_path]
+      if not target then
+        target = {
+          executed_lines = {},
+          unique_executed_line_count = 0,
+          total_hit_count = 0,
+        }
+        merged.files[file_path] = target
+      end
+
+      local seen_lines = {}
+      for _, line_number in ipairs(target.executed_lines) do
+        seen_lines[line_number] = true
+      end
+
+      for _, line_number in ipairs(file_report.executed_lines or {}) do
+        if not seen_lines[line_number] then
+          target.executed_lines[#target.executed_lines + 1] = line_number
+          seen_lines[line_number] = true
+        end
+      end
+
+      table.sort(target.executed_lines)
+      target.unique_executed_line_count = #target.executed_lines
+      target.total_hit_count = target.total_hit_count + (file_report.total_hit_count or 0)
+    end
+  end
+
+  merge_single(left)
+  merge_single(right)
+
+  for _, file_report in pairs(merged.files) do
+    merged.summary.executed_file_count = merged.summary.executed_file_count + 1
+    merged.summary.unique_executed_line_count = merged.summary.unique_executed_line_count + file_report.unique_executed_line_count
+    merged.summary.total_hit_count = merged.summary.total_hit_count + file_report.total_hit_count
+  end
+
+  return merged
 end
 
 local function find_order_row(rows, box_id)
@@ -95,12 +160,82 @@ local function create_burner_inserter(position, direction, owner_player_index, m
   })
   raise_built(entity)
   entity.get_fuel_inventory().insert({name = "coal", count = 10})
-  local bind_result = remote_call("test_set_inserter_owner", entity.unit_number, owner_player_index)
+  local bind_result = {
+    ok = true,
+    skipped = owner_player_index == nil,
+  }
+  if owner_player_index ~= nil then
+    bind_result = remote_call("test_set_inserter_owner", entity.unit_number, owner_player_index)
+  end
   local min_result = nil
   if min_unit_price ~= nil then
     min_result = remote_call("test_set_inserter_min_price", entity.unit_number, min_unit_price)
   end
   return entity, bind_result, min_result
+end
+
+local function create_powered_bulk_inserter(position, direction, owner_player_index, min_unit_price)
+  player_force().bulk_inserter_capacity_bonus = math.max(player_force().bulk_inserter_capacity_bonus or 0, 4)
+
+  local pole = surface().create_entity({
+    name = "small-electric-pole",
+    position = {position[1], position[2] + 1},
+    force = player_force(),
+    create_build_effect_smoke = false,
+  })
+  raise_built(pole)
+
+  local interface = surface().create_entity({
+    name = "electric-energy-interface",
+    position = {position[1] + 1, position[2] + 1},
+    force = player_force(),
+    create_build_effect_smoke = false,
+  })
+  raise_built(interface)
+  interface.electric_buffer_size = 10000000
+  interface.power_production = 1000000
+  interface.energy = 10000000
+
+  local entity = surface().create_entity({
+    name = "bulk-inserter",
+    position = position,
+    direction = direction,
+    force = player_force(),
+    create_build_effect_smoke = false,
+  })
+  raise_built(entity)
+  local bind_result = remote_call("test_set_inserter_owner", entity.unit_number, owner_player_index)
+  local min_result = nil
+  if min_unit_price ~= nil then
+    min_result = remote_call("test_set_inserter_min_price", entity.unit_number, min_unit_price)
+  end
+  return entity, bind_result, min_result, pole, interface
+end
+
+local function count_ground_items(area, item_name)
+  local count = 0
+  for _, entity in ipairs(surface().find_entities_filtered({
+    area = area,
+    name = "item-on-ground",
+  })) do
+    local stack = entity.stack
+    if stack and stack.valid_for_read and (item_name == nil or stack.name == item_name) then
+      count = count + stack.count
+    end
+  end
+  return count
+end
+
+local function box_filter_item(box)
+  local inventory = box.get_inventory(defines.inventory.chest)
+  if not inventory.supports_filters() or #inventory <= 0 then
+    return nil
+  end
+  local filter = inventory.get_filter(1)
+  if type(filter) == "table" then
+    return filter.name
+  end
+  return filter
 end
 
 local function run_ui_open_case()
@@ -113,6 +248,113 @@ local function run_ui_open_case()
       "Invoke the same toggle logic used by the shortcut for player 1.",
       "Verify the main frame and tabbed pane are created.",
       "Toggle again and verify the window closes cleanly.",
+    },
+    result
+  )
+end
+
+local function run_app_player_lifecycle_case()
+  local player = game.get_player(1)
+  local original_force = player and player.force
+  local joined = remote_call("test_app_player_lifecycle", 1, "joined", "team-life-a", 17)
+  local changed = remote_call("test_app_player_lifecycle", 1, "changed_force", "team-life-b", 9)
+  if player then
+    player.force = original_force
+  end
+  add_result(
+    "App events: player join and force-change handlers migrate wallets and refresh tracking",
+    joined.ok
+      and changed.ok
+      and joined.tracked_force_name == "team-life-a"
+      and joined.wallet_id == "force:team-life-a"
+      and joined.wallet_balance >= 17
+      and joined.legacy_balance == 0
+      and (joined.skipped == true or joined.hud_balance_present)
+      and changed.tracked_force_name == "team-life-b"
+      and changed.wallet_id == "force:team-life-b"
+      and changed.wallet_balance >= 9
+      and changed.legacy_balance == 0
+      and (changed.skipped == true or changed.hud_balance_present),
+    "The player lifecycle event handlers should track the current force, migrate any legacy personal balance into the right wallet, and keep HUD state alive.",
+    {
+      "Seed legacy funds on player 1 and invoke the joined-game path after moving them to a team force.",
+      "Repeat with a second team force through the changed-force path.",
+      "Verify each handler leaves the personal wallet empty and the correct shared wallet funded.",
+    },
+    {
+      joined = joined,
+      changed = changed,
+    }
+  )
+end
+
+local function run_app_force_events_case()
+  local created = remote_call("test_app_force_created", "team-force-created")
+  local merged = remote_call("test_app_force_merge", "team-merge-source", "team-merge-destination", 23)
+  add_result(
+    "App events: force creation and merge handlers provision and transfer shared wallets",
+    created.ok
+      and created.wallet_id == "force:team-force-created"
+      and merged.ok
+      and merged.source_balance == 0
+      and merged.destination_balance == 23,
+    "Creating a non-default force should provision its wallet, and merging forces should transfer the source balance into the destination wallet exactly once.",
+    {
+      "Create a synthetic team force and invoke the force-created handler.",
+      "Seed a source force wallet, then invoke the forces-merged handler.",
+      "Verify the destination wallet receives the full transferred balance.",
+    },
+    {
+      created = created,
+      merged = merged,
+    }
+  )
+end
+
+local function run_app_gui_context_case()
+  clear_area({{366, -4}, {374, 4}})
+
+  local box = create_trade_box({370, 0})
+  remote_call("create_order", box.unit_number, 68, "iron-ore", 10)
+  local inserter = create_burner_inserter({369, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local result = remote_call("test_app_gui_context_switches", 1, box.unit_number, inserter.unit_number)
+
+  add_result(
+    "App GUI events: opened and closed handlers switch contextual panels correctly",
+    result.ok
+      and (
+        result.skipped == true or
+        (
+          result.trade_box_open ~= nil and
+          result.inserter_open ~= nil and
+          result.neutral_open ~= nil
+        )
+      ),
+    "Opening a trade box should show the box panel, opening an inserter should replace it with the inserter panel, neutral opens should clear both, and the custom window close paths should dismiss the main UI.",
+    {
+      "Create a trade box plus a nearby inserter for player 1 to inspect.",
+      "Invoke GUI-opened for the trade box, the inserter, and then a neutral open with no entity.",
+      "Exercise both custom GUI-closed branches: descendant close and nil-element close.",
+    },
+    result
+  )
+end
+
+local function run_app_chart_tag_event_case()
+  clear_area({{376, -4}, {384, 4}})
+
+  local box = create_trade_box({380, 0})
+  remote_call("create_order", box.unit_number, 69, "iron-ore", 10)
+  local result = remote_call("test_app_chart_tag_refresh", box.unit_number)
+
+  add_result(
+    "App chart events: chunk-chart and setting-change handlers refresh market tags",
+    result.ok,
+    "Chunk-chart refresh should ignore boxes outside the reported area, restore tags for matching boxes inside the area, and the runtime setting change path should rebuild tags globally.",
+    {
+      "Create an active trade-box order so the box should publish a chart tag.",
+      "Clear the cached tags, then invoke chunk-chart once with a miss area and once with a matching area.",
+      "Clear the tags again and invoke the runtime-setting-changed handler to force a global refresh.",
     },
     result
   )
@@ -674,13 +916,13 @@ local function run_player_force_individual_wallet_case()
   local second_delta = second_after - second_before
 
   add_result(
-    "Scenario L: Teams-off wallets stay per-player on the default force",
-    first_delta == 75 and second_delta == 0,
-    "Crediting player 40 updates only player 40's balance while player 41 remains unchanged on the default force.",
+    "Scenario L: Default force members share one wallet",
+    first_delta == 75 and second_delta == 75,
+    "Crediting either default-force member updates the shared balance for both members.",
     {
       "Track synthetic players 40 and 41 on the default player force.",
       "Credit player 40 with 75 gold.",
-      "Verify player 40 balance increases by 75 and player 41 stays unchanged.",
+      "Verify both members see the shared balance increase by 75.",
     },
     {
       first_before = first_before,
@@ -704,7 +946,7 @@ local function setup_price_lock_and_floor_case()
   local source = create_container("steel-chest", {68, 0})
   local box = create_trade_box({70, 0})
   local inserter, bind_result, min_result = create_burner_inserter({69, 0}, defines.direction.west, synthetic_seller_id, 9)
-  source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+  source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 2})
   local created = remote_call("create_order", box.unit_number, 33, "iron-ore", 10)
 
   ensure_state().checkpoints["scenario_k"] = {
@@ -732,8 +974,8 @@ local function finish_price_lock_and_floor_case(ok, details)
     "An in-flight inserter delivery settles at its locked pickup price, then a lowered order below the inserter minimum is blocked with no extra payout.",
     {
       "Create a burner inserter owned by seller 1 with minimum acceptable price 9.",
-      "Create a 1 x iron-ore @ 10 order, wait for the inserter to hold the stack, then lower order price to 1 before drop.",
-      "After the first settlement, lower order price to 8, feed one more ore, and verify no additional trade settles.",
+      "Create a 1 x iron-ore @ 10 order with two ore waiting, wait for the inserter to hold the first stack, then lower order price to 1 before drop.",
+      "After the first settlement, lower order price to 8 and verify the waiting extra ore still does not settle below the inserter minimum.",
     },
     details
   )
@@ -782,7 +1024,6 @@ local function check_price_lock_and_floor_case()
       checkpoint.first_order_units = live_order.total_units_traded or 0
       local updated = remote_call("update_order_price", checkpoint.box.unit_number, 8)
       checkpoint.second_price_update_ok = updated and updated.ok == true
-      checkpoint.source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
       checkpoint.stage = "wait_floor_block"
       checkpoint.second_due_tick = game.tick + 240
       return
@@ -1131,6 +1372,12 @@ local function setup_event_destroy_releases_budget_case()
   local box = create_trade_box({168, 0})
   local inserter = create_burner_inserter({167, 0}, defines.direction.west, synthetic_seller_id, 1)
   local created = remote_call("create_order", box.unit_number, 47, "iron-ore", 10)
+  local silent_box = create_trade_box({172, 0})
+  local silent_arm = create_burner_inserter({171, 0}, defines.direction.west, synthetic_seller_id, 1)
+  silent_arm.inserter_stack_size_override = 1
+  local silent_order = remote_call("create_order", silent_box.unit_number, 47, "iron-ore", 10)
+  local paused = remote_call("update_order_status", silent_box.unit_number, "paused")
+  local removed_arm = create_burner_inserter({172, 2}, defines.direction.north)
   ensure_state().checkpoints["event_destroy_release"] = {
     stage = "wait_disabled",
     due_tick = game.tick + 8,
@@ -1138,6 +1385,12 @@ local function setup_event_destroy_releases_budget_case()
     box_id = util.id_key(box.unit_number),
     inserter = inserter,
     created_ok = created.ok,
+    silent_box = silent_box,
+    silent_box_id = util.id_key(silent_box.unit_number),
+    silent_arm = silent_arm,
+    silent_order_ok = silent_order.ok and paused.ok,
+    removed_arm = removed_arm,
+    removed_arm_id = util.id_key(removed_arm.unit_number),
   }
 end
 
@@ -1151,6 +1404,9 @@ local function check_event_destroy_releases_budget_case()
     checkpoint.disabled_before_destroy = checkpoint.inserter.disabled_by_script
     checkpoint.stack_override_before_destroy = checkpoint.inserter.inserter_stack_size_override
     checkpoint.box.destroy({raise_destroy = true})
+    checkpoint.silent_arm_disabled = checkpoint.silent_arm.disabled_by_script
+    checkpoint.silent_box.destroy()
+    checkpoint.removed_arm.destroy()
     checkpoint.stage = "wait_released"
     checkpoint.due_tick = game.tick + 2
     return
@@ -1184,6 +1440,25 @@ local function check_event_destroy_releases_budget_case()
       disabled_after_destroy = disabled_after_destroy,
       stack_override_after_destroy = stack_override_after_destroy,
     }
+  )
+  local after = snapshot()
+  local stale_inserter = false
+  for _, record in ipairs(after.tracked_inserters) do
+    if record.inserter_id == checkpoint.removed_arm_id then
+      stale_inserter = true
+    end
+  end
+  local stale_box = contains_value(after.tracked_trade_boxes, checkpoint.silent_box_id)
+  local stale_order = find_order_row(after.orders, checkpoint.silent_box_id) ~= nil
+  add_result(
+    "Entity lifecycle: silent destruction cleans up trade records",
+    checkpoint.silent_order_ok and checkpoint.silent_arm_disabled
+      and not stale_box and not stale_order and not stale_inserter
+      and not checkpoint.silent_arm.disabled_by_script
+      and checkpoint.silent_arm.inserter_stack_size_override == 1,
+    "Silent destruction removes tracked entities and cancels the paused order while restoring the surviving inserter.",
+    {"Destroy a box with a paused order and a separate inserter without raising a script event."},
+    {stale_box = stale_box, stale_inserter = stale_inserter, stale_order = stale_order}
   )
   ensure_state().checkpoints["event_destroy_release"] = nil
   ensure_state().event_queue_cases_done = true
@@ -1253,25 +1528,1086 @@ local function check_event_manual_dirty_settlement_case()
   ensure_state().event_manual_dirty_done = true
 end
 
+local function run_fast_transfer_withdrawal_redeposit_case()
+  clear_area({{176, -4}, {184, 4}})
+
+  local before = snapshot()
+  local seller_before = before.balances[tostring(synthetic_seller_id)] or 0
+  remote_call("credit_player", 48, 100)
+
+  local box = create_trade_box({180, 0})
+  local box_id = util.id_key(box.unit_number)
+  local created = remote_call("create_order", box.unit_number, 48, "iron-ore", 10)
+
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 2})
+  local first_transfer = remote_call("test_handle_fast_transfer", box.unit_number, synthetic_seller_id, true)
+
+  box.get_inventory(defines.inventory.chest).remove({name = "iron-ore", count = 1})
+  local withdrawal = remote_call("test_handle_fast_transfer", box.unit_number, synthetic_seller_id, false)
+
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+  local second_transfer = remote_call("test_handle_fast_transfer", box.unit_number, synthetic_seller_id, true)
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(synthetic_seller_id)] or 0
+  local buyer_after = after.balances["48"] or 0
+  local box_count = box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local live_order = find_order_row(after.orders, box_id)
+
+  add_result(
+    "Event path: fast-transfer withdrawal refreshes tracked counts for the next deposit",
+    created.ok
+      and first_transfer.ok
+      and withdrawal.ok
+      and second_transfer.ok
+      and seller_after - seller_before == 30
+      and buyer_after == 70
+      and box_count == 2
+      and (live_order and live_order.total_traded == 30 and live_order.total_units_traded == 3 or false),
+    "Removing items through the entity-to-player fast-transfer path should refresh tracked counts so the next manual deposit still settles correctly.",
+    {
+      "Create a funded order and sell 2 items through the fast-transfer handler path.",
+      "Remove 1 item through the entity-to-player fast-transfer path.",
+      "Deposit 1 more item and verify the new sale is still counted.",
+    },
+    {
+      created_ok = created.ok,
+      first_transfer_ok = first_transfer.ok,
+      withdrawal_ok = withdrawal.ok,
+      second_transfer_ok = second_transfer.ok,
+      seller_before = seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      box_count = box_count,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+end
+
+local function run_drop_into_entity_event_case()
+  clear_area({{186, -4}, {194, 4}})
+
+  local before = snapshot()
+  local seller_before = before.balances[tostring(synthetic_seller_id)] or 0
+  remote_call("credit_player", 49, 14)
+
+  local box = create_trade_box({190, 0})
+  local box_id = util.id_key(box.unit_number)
+  local created = remote_call("create_order", box.unit_number, 49, "iron-ore", 7)
+
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+  local dropped = remote_call("test_handle_drop_into_entity", box.unit_number, synthetic_seller_id)
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(synthetic_seller_id)] or 0
+  local buyer_after = after.balances["49"] or 0
+  local box_count = box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local live_order = find_order_row(after.orders, box_id)
+
+  add_result(
+    "Event path: dropped-item-into-entity settles immediately",
+    created.ok
+      and dropped.ok
+      and seller_after - seller_before == 7
+      and buyer_after == 7
+      and box_count == 1
+      and (live_order and live_order.total_traded == 7 and live_order.total_units_traded == 1 or false),
+    "Dropping an item directly into a trade box should settle through the drop-into-entity handler without a global reconcile.",
+    {
+      "Create a funded order for 1 iron ore at 7 gold.",
+      "Insert the item into the trade box and invoke the drop-into-entity event path.",
+      "Verify the seller is paid and the order records one sold unit.",
+    },
+    {
+      created_ok = created.ok,
+      dropped_ok = dropped.ok,
+      seller_before = seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      box_count = box_count,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+end
+
+local function run_paused_order_fast_transfer_case()
+  clear_area({{196, -4}, {204, 4}})
+
+  local player = game.get_player(1)
+  local player_inventory = player and player.get_main_inventory()
+  local seller_id = player_inventory and player.index or synthetic_seller_id
+  local player_items_before = player_inventory and player_inventory.get_item_count("iron-ore") or 0
+  local before = snapshot()
+  local seller_before = before.balances[tostring(seller_id)] or 0
+  remote_call("credit_player", 50, 40)
+
+  local box = create_trade_box({200, 0})
+  local box_id = util.id_key(box.unit_number)
+  local created = remote_call("create_order", box.unit_number, 50, "iron-ore", 10)
+  local paused = remote_call("update_order_status", box.unit_number, "paused")
+
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+  local transferred = remote_call("test_handle_fast_transfer", box.unit_number, seller_id, true)
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(seller_id)] or 0
+  local buyer_after = after.balances["50"] or 0
+  local box_count = box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local live_order = find_order_row(after.orders, box_id)
+  local spill_count = count_ground_items({{199, -1}, {201, 1}}, "iron-ore")
+  local returned_to_player = player_inventory and player_inventory.get_item_count("iron-ore") - player_items_before or 0
+
+  add_result(
+    "Event path: paused orders reject fast-transfer sales without payout",
+    created.ok
+      and paused.ok
+      and transferred.ok
+      and seller_after == seller_before
+      and buyer_after == 40
+      and box_count == 0
+      and spill_count + returned_to_player == 1
+      and (live_order and live_order.status == "paused" and live_order.total_traded == 0 or false),
+    "A paused order should not pay out a fast-transfer delivery and should leave the order totals unchanged.",
+    {
+      "Create a funded order and then pause it.",
+      "Fast-transfer 1 matching item into the box.",
+      "Verify no payout occurs and the paused order records no trade.",
+    },
+    {
+      created_ok = created.ok,
+      paused_ok = paused.ok,
+      transferred_ok = transferred.ok,
+      seller_before = seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      box_count = box_count,
+      spill_count = spill_count,
+      returned_to_player = returned_to_player,
+      order_status = live_order and live_order.status or "missing",
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+end
+
+local function setup_event_price_update_budget_case()
+  clear_area({{206, -4}, {216, 4}})
+  remote_call("credit_player", 51, 5)
+  local box = create_trade_box({210, 0})
+  local inserter = create_burner_inserter({209, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local created = remote_call("create_order", box.unit_number, 51, "iron-ore", 10)
+  reset_reconcile_stats(false)
+  ensure_state().checkpoints["event_price_budget"] = {
+    stage = "wait_disabled",
+    due_tick = game.tick + 8,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+  }
+end
+
+local function check_event_price_update_budget_case()
+  local checkpoint = ensure_state().checkpoints["event_price_budget"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  if checkpoint.stage == "wait_disabled" then
+    checkpoint.disabled_before_update = checkpoint.inserter.disabled_by_script
+    checkpoint.stack_before_update = checkpoint.inserter.inserter_stack_size_override
+    reset_reconcile_stats(false)
+    local updated = remote_call("update_order_price", checkpoint.box.unit_number, 5)
+    checkpoint.updated_ok = updated.ok
+    checkpoint.stage = "wait_enabled"
+    checkpoint.due_tick = game.tick + 5
+    return
+  end
+
+  local stats = reconcile_stats()
+  local processed = processed_count_for_box(stats, checkpoint.box_id)
+  add_result(
+    "Event queue: price updates wake inserter budgets",
+    checkpoint.created_ok
+      and checkpoint.updated_ok
+      and checkpoint.disabled_before_update == true
+      and checkpoint.stack_before_update == 0
+      and checkpoint.inserter.disabled_by_script == false
+      and checkpoint.inserter.inserter_stack_size_override == 1
+      and processed >= 1,
+    "Lowering an order price to an affordable value should dirty that box and re-enable the nearby inserter budget without a global sweep.",
+    {
+      "Create an order that is initially unaffordable for the buyer.",
+      "Wait for the budget pass to disable the nearby inserter.",
+      "Lower the unit price to an affordable value and verify the inserter re-enables.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      updated_ok = checkpoint.updated_ok,
+      disabled_before_update = checkpoint.disabled_before_update,
+      stack_before_update = checkpoint.stack_before_update,
+      disabled_after_update = checkpoint.inserter.disabled_by_script,
+      stack_after_update = checkpoint.inserter.inserter_stack_size_override,
+      processed = processed,
+      queue_size = stats.queue_size,
+    }
+  )
+  ensure_state().checkpoints["event_price_budget"] = nil
+  ensure_state().event_price_budget_done = true
+end
+
+local function setup_event_rotate_reconfigure_case()
+  clear_area({{218, -4}, {228, 4}})
+  local box = create_trade_box({222, 0})
+  local inserter = create_burner_inserter({221, 0}, defines.direction.west, synthetic_seller_id, 1)
+  inserter.inserter_stack_size_override = 1
+  local unrelated = create_burner_inserter({225, 2}, defines.direction.north)
+  unrelated.inserter_stack_size_override = 1
+  unrelated.disabled_by_script = true
+  local rotated = remote_call("test_reconfigure_inserter", unrelated.unit_number, defines.direction.east)
+  add_result(
+    "Event path: rotating an unrelated inserter preserves its settings",
+    rotated.ok and unrelated.inserter_stack_size_override == 1 and unrelated.disabled_by_script,
+    "Rotating an inserter outside the trading system preserves its manual override and script-disabled state.",
+    {"Rotate an inserter with a stack override and script-disabled flag outside the trading system."},
+    {stack_override = unrelated.inserter_stack_size_override, disabled = unrelated.disabled_by_script}
+  )
+  local created = remote_call("create_order", box.unit_number, 52, "iron-ore", 10)
+  ensure_state().checkpoints["event_rotate_reconfigure"] = {
+    stage = "wait_disabled",
+    due_tick = game.tick + 8,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+  }
+end
+
+local function check_event_rotate_reconfigure_case()
+  local checkpoint = ensure_state().checkpoints["event_rotate_reconfigure"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  if checkpoint.stage == "wait_disabled" then
+    checkpoint.disabled_before_rotate = checkpoint.inserter.disabled_by_script
+    checkpoint.stack_before_rotate = checkpoint.inserter.inserter_stack_size_override
+    local rotated_away = remote_call("test_reconfigure_inserter", checkpoint.inserter.unit_number, defines.direction.north)
+    checkpoint.rotated_away_ok = rotated_away.ok
+    checkpoint.stage = "wait_released"
+    checkpoint.due_tick = game.tick + 5
+    return
+  end
+
+  if checkpoint.stage == "wait_released" then
+    checkpoint.disabled_after_rotate_away = checkpoint.inserter.disabled_by_script
+    checkpoint.stack_after_rotate_away = checkpoint.inserter.inserter_stack_size_override
+    local rotated_back = remote_call("test_reconfigure_inserter", checkpoint.inserter.unit_number, defines.direction.west)
+    checkpoint.rotated_back_ok = rotated_back.ok
+    checkpoint.stage = "wait_disabled_again"
+    checkpoint.due_tick = game.tick + 5
+    return
+  end
+
+  add_result(
+    "Event path: rotating an inserter away releases stale budget and rotating back reapplies it",
+    checkpoint.created_ok
+      and checkpoint.rotated_away_ok
+      and checkpoint.rotated_back_ok
+      and checkpoint.disabled_before_rotate == true
+      and checkpoint.stack_before_rotate == 0
+      and checkpoint.disabled_after_rotate_away == false
+      and checkpoint.stack_after_rotate_away == 1
+      and checkpoint.inserter.disabled_by_script == true
+      and checkpoint.inserter.inserter_stack_size_override == 0,
+    "Changing inserter orientation should clear stale script-disabled state on the old target and reapply budget state when rotated back toward the box.",
+    {
+      "Create an unfunded order with a nearby inserter so the budget pass disables it.",
+      "Rotate the inserter away from the trade box and verify it is released.",
+      "Rotate it back toward the same unfunded box and verify the budget pass disables it again.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      rotated_away_ok = checkpoint.rotated_away_ok,
+      rotated_back_ok = checkpoint.rotated_back_ok,
+      disabled_before_rotate = checkpoint.disabled_before_rotate,
+      stack_before_rotate = checkpoint.stack_before_rotate,
+      disabled_after_rotate_away = checkpoint.disabled_after_rotate_away,
+      stack_after_rotate_away = checkpoint.stack_after_rotate_away,
+      disabled_after_rotate_back = checkpoint.inserter.disabled_by_script,
+      stack_after_rotate_back = checkpoint.inserter.inserter_stack_size_override,
+    }
+  )
+  ensure_state().checkpoints["event_rotate_reconfigure"] = nil
+  ensure_state().event_rotate_reconfigure_done = true
+end
+
+local function setup_bulk_full_stack_case()
+  clear_area({{230, -4}, {242, 4}})
+  remote_call("credit_player", 53, 100)
+  local before = snapshot()
+  local seller_before = before.balances[tostring(synthetic_bulk_full_seller_id)] or 0
+
+  local source = create_container("steel-chest", {230, 0})
+  local box = create_trade_box({232, 0})
+  local inserter, bind_result, min_result = create_powered_bulk_inserter({231, 0}, defines.direction.west, synthetic_bulk_full_seller_id, 1)
+  source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 5})
+  local created = remote_call("create_order", box.unit_number, 53, "iron-ore", 10)
+
+  ensure_state().checkpoints["scenario_r"] = {
+    stage = "wait_hold",
+    started_tick = game.tick,
+    seller_before = seller_before,
+    buyer_id = 53,
+    source = source,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+    owner_bind_ok = bind_result.ok,
+    min_price_set_ok = min_result and min_result.ok or false,
+  }
+end
+
+local function finish_bulk_full_stack_case(ok, details)
+  add_result(
+    "Scenario R: Bulk inserter moves a multi-item stack when the buyer can afford it",
+    ok,
+    "A powered bulk inserter should pick up more than one matching item at once and settle the full delivery when the buyer can afford the stack.",
+    {
+      "Create a powered bulk inserter feeding a trade box from a source chest.",
+      "Give the player force bulk inserter capacity bonus, fund the buyer for the full delivery, and place 5 matching items in the source chest.",
+      "Verify the held stack count exceeds 1 before settlement and the full 5 items are traded.",
+    },
+    details
+  )
+  ensure_state().checkpoints["scenario_r"] = nil
+  ensure_state().bulk_full_stack_done = true
+end
+
+local function check_bulk_full_stack_case()
+  local checkpoint = ensure_state().checkpoints["scenario_r"]
+  if not checkpoint then
+    return
+  end
+
+  if checkpoint.stage == "wait_hold" then
+    if checkpoint.inserter.held_stack.valid_for_read and checkpoint.inserter.held_stack.name == "iron-ore" then
+      checkpoint.observed_held_count = checkpoint.inserter.held_stack.count
+      checkpoint.stage = "wait_settlement"
+      checkpoint.due_tick = game.tick + 120
+      return
+    end
+
+    if game.tick > checkpoint.started_tick + 240 then
+      finish_bulk_full_stack_case(false, {
+        reason = "bulk_inserter_never_held_stack",
+        created_ok = checkpoint.created_ok,
+        owner_bind_ok = checkpoint.owner_bind_ok,
+        min_price_set_ok = checkpoint.min_price_set_ok,
+      })
+    end
+    return
+  end
+
+  if game.tick < checkpoint.due_tick then
+    return
+  end
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(synthetic_bulk_full_seller_id)] or 0
+  local buyer_after = after.balances[tostring(checkpoint.buyer_id)] or 0
+  local source_count = checkpoint.source.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local box_count = checkpoint.box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local live_order = find_order_row(after.orders, checkpoint.box_id)
+  finish_bulk_full_stack_case(
+    checkpoint.created_ok
+      and checkpoint.owner_bind_ok
+      and checkpoint.min_price_set_ok
+      and (checkpoint.observed_held_count or 0) > 1
+      and seller_after - checkpoint.seller_before == 50
+      and buyer_after == 50
+      and source_count == 0
+      and box_count == 5
+      and (live_order and live_order.total_units_traded == 5 and live_order.total_traded == 50 or false),
+    {
+      created_ok = checkpoint.created_ok,
+      owner_bind_ok = checkpoint.owner_bind_ok,
+      min_price_set_ok = checkpoint.min_price_set_ok,
+      observed_held_count = checkpoint.observed_held_count or 0,
+      seller_before = checkpoint.seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      source_count = source_count,
+      box_count = box_count,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+      order_total_traded = live_order and live_order.total_traded or 0,
+    }
+  )
+end
+
+local function setup_bulk_partial_stack_case()
+  clear_area({{244, -4}, {256, 4}})
+  remote_call("credit_player", 54, 20)
+  local before = snapshot()
+  local seller_before = before.balances[tostring(synthetic_bulk_partial_seller_id)] or 0
+
+  local source = create_container("steel-chest", {244, 0})
+  local box = create_trade_box({246, 0})
+  local inserter, bind_result, min_result = create_powered_bulk_inserter({245, 0}, defines.direction.west, synthetic_bulk_partial_seller_id, 1)
+  source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 5})
+  local created = remote_call("create_order", box.unit_number, 54, "iron-ore", 10)
+
+  ensure_state().checkpoints["scenario_s"] = {
+    stage = "wait_hold",
+    started_tick = game.tick,
+    seller_before = seller_before,
+    buyer_id = 54,
+    source = source,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+    owner_bind_ok = bind_result.ok,
+    min_price_set_ok = min_result and min_result.ok or false,
+  }
+end
+
+local function finish_bulk_partial_stack_case(ok, details)
+  add_result(
+    "Scenario S: Bulk inserter picks up only the affordable portion of a stack",
+    ok,
+    "A powered bulk inserter should limit its held stack to the affordable amount when the buyer cannot pay for the full natural pickup size.",
+    {
+      "Create a powered bulk inserter feeding a trade box from a source chest.",
+      "Give the player force bulk inserter capacity bonus, then fund the buyer for exactly 2 matching items while the source chest contains 5.",
+      "Verify the held stack count becomes 2 and only 2 items settle.",
+    },
+    details
+  )
+  ensure_state().checkpoints["scenario_s"] = nil
+  ensure_state().bulk_partial_stack_done = true
+end
+
+local function check_bulk_partial_stack_case()
+  local checkpoint = ensure_state().checkpoints["scenario_s"]
+  if not checkpoint then
+    return
+  end
+
+  if checkpoint.stage == "wait_hold" then
+    if checkpoint.inserter.held_stack.valid_for_read and checkpoint.inserter.held_stack.name == "iron-ore" then
+      checkpoint.observed_held_count = checkpoint.inserter.held_stack.count
+      checkpoint.stage = "wait_settlement"
+      checkpoint.due_tick = game.tick + 120
+      return
+    end
+
+    if game.tick > checkpoint.started_tick + 240 then
+      finish_bulk_partial_stack_case(false, {
+        reason = "bulk_inserter_never_held_stack",
+        created_ok = checkpoint.created_ok,
+        owner_bind_ok = checkpoint.owner_bind_ok,
+        min_price_set_ok = checkpoint.min_price_set_ok,
+      })
+    end
+    return
+  end
+
+  if game.tick < checkpoint.due_tick then
+    return
+  end
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(synthetic_bulk_partial_seller_id)] or 0
+  local buyer_after = after.balances[tostring(checkpoint.buyer_id)] or 0
+  local source_count = checkpoint.source.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local box_count = checkpoint.box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local live_order = find_order_row(after.orders, checkpoint.box_id)
+  finish_bulk_partial_stack_case(
+    checkpoint.created_ok
+      and checkpoint.owner_bind_ok
+      and checkpoint.min_price_set_ok
+      and checkpoint.observed_held_count == 2
+      and seller_after - checkpoint.seller_before == 20
+      and buyer_after == 0
+      and source_count == 3
+      and box_count == 2
+      and (live_order and live_order.total_units_traded == 2 and live_order.total_traded == 20 or false),
+    {
+      created_ok = checkpoint.created_ok,
+      owner_bind_ok = checkpoint.owner_bind_ok,
+      min_price_set_ok = checkpoint.min_price_set_ok,
+      observed_held_count = checkpoint.observed_held_count or 0,
+      seller_before = checkpoint.seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      source_count = source_count,
+      box_count = box_count,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+      order_total_traded = live_order and live_order.total_traded or 0,
+    }
+  )
+end
+
+local function run_fast_transfer_overflow_event_case()
+  clear_area({{258, -4}, {266, 4}})
+
+  local seller_id = 69
+  local before = snapshot()
+  local seller_before = before.balances[tostring(seller_id)] or 0
+  remote_call("credit_player", 60, 20)
+
+  local box = create_trade_box({262, 0})
+  local box_id = util.id_key(box.unit_number)
+  local created = remote_call("create_order", box.unit_number, 60, "iron-ore", 10)
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 5})
+  local transferred = remote_call("test_handle_fast_transfer", box.unit_number, seller_id, true)
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(seller_id)] or 0
+  local buyer_after = after.balances["60"] or 0
+  local box_count = box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local live_order = find_order_row(after.orders, box_id)
+
+  add_result(
+    "Event path: fast-transfer overflow sells only the affordable subset",
+    created.ok
+      and transferred.ok
+      and seller_after - seller_before == 20
+      and buyer_after == 0
+      and box_count == 2
+      and (live_order and live_order.total_traded == 20 and live_order.total_units_traded == 2 or false),
+    "A player->box fast-transfer should settle only what the buyer can afford and refund the rest immediately.",
+    {
+      "Credit buyer account 60 with only enough gold for 2 items.",
+      "Create a 10-gold iron-ore order, insert 5 items, and invoke the fast-transfer event path.",
+      "Verify only 2 items settle and the remaining 3 are refunded out of the box.",
+    },
+    {
+      created_ok = created.ok,
+      transferred_ok = transferred.ok,
+      seller_before = seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      box_count = box_count,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+end
+
+local function run_fast_transfer_without_order_case()
+  clear_area({{268, -4}, {276, 4}})
+
+  local before = snapshot()
+  local seller_before = before.balances[tostring(synthetic_seller_id)] or 0
+
+  local box = create_trade_box({272, 0})
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 2})
+  local transferred = remote_call("test_handle_fast_transfer", box.unit_number, synthetic_seller_id, true)
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(synthetic_seller_id)] or 0
+  local box_count = box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+
+  add_result(
+    "Event path: fast-transfer into a box with no order leaves inventory untouched",
+    transferred.ok and seller_after == seller_before and box_count == 2,
+    "A fast-transfer into an unowned trade box should not settle anything or mutate the inserted inventory.",
+    {
+      "Create a trade box without an active order.",
+      "Insert 2 items and invoke the player->box fast-transfer event path.",
+      "Verify no payout occurs and the box still contains the inserted items.",
+    },
+    {
+      transferred_ok = transferred.ok,
+      seller_before = seller_before,
+      seller_after = seller_after,
+      box_count = box_count,
+    }
+  )
+end
+
+local function run_unknown_manual_source_refund_case()
+  clear_area({{278, -4}, {286, 4}})
+
+  local before = snapshot()
+  local seller_before = before.balances[tostring(synthetic_seller_id)] or 0
+  remote_call("credit_player", 61, 10)
+
+  local box = create_trade_box({282, 0})
+  local box_id = util.id_key(box.unit_number)
+  local created = remote_call("create_order", box.unit_number, 61, "iron-ore", 10)
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+  remote_call("reconcile_now")
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(synthetic_seller_id)] or 0
+  local buyer_after = after.balances["61"] or 0
+  local box_count = box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local spill_count = count_ground_items({{281, -1}, {283, 1}}, "iron-ore")
+  local live_order = find_order_row(after.orders, box_id)
+
+  add_result(
+    "Reconcile path: unknown manual source is refunded instead of paid",
+    created.ok
+      and seller_after == seller_before
+      and buyer_after == 10
+      and box_count == 0
+      and spill_count >= 1
+      and (live_order and live_order.total_traded == 0 and live_order.total_units_traded == 0 or false),
+    "Matching items with no manual hint and no attributable automation should be refunded out of the trade box rather than credited to anyone.",
+    {
+      "Create a funded order with no nearby inserters.",
+      "Insert a matching item directly into the box without any manual-insertion hint.",
+      "Reconcile and verify the item is refunded to the ground with no payout.",
+    },
+    {
+      created_ok = created.ok,
+      seller_before = seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      box_count = box_count,
+      spill_count = spill_count,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+end
+
+local function run_nearby_owned_inserter_no_claim_case()
+  clear_area({{288, -4}, {298, 4}})
+
+  local before = snapshot()
+  local seller_before = before.balances["57"] or 0
+  remote_call("credit_player", 62, 10)
+
+  create_container("steel-chest", {288, 0})
+  local box = create_trade_box({292, 0})
+  local box_id = util.id_key(box.unit_number)
+  local inserter, bind_result, min_result = create_burner_inserter({291, 0}, defines.direction.west, 57, 1)
+  local created = remote_call("create_order", box.unit_number, 62, "iron-ore", 10)
+  box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+  remote_call("reconcile_now")
+
+  local after = snapshot()
+  local seller_after = after.balances["57"] or 0
+  local buyer_after = after.balances["62"] or 0
+  local box_count = box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local spill_count = count_ground_items({{291, -1}, {293, 1}}, "iron-ore")
+  local inserter_stat = after.inserter_stats[util.id_key(inserter.unit_number)]
+  local payout = inserter_stat and inserter_stat.lifetime_payout or 0
+  local live_order = find_order_row(after.orders, box_id)
+
+  add_result(
+    "Automation attribution: a nearby owned inserter does not claim unattributed manual items",
+    created.ok
+      and bind_result.ok
+      and (min_result and min_result.ok or false)
+      and seller_after == seller_before
+      and buyer_after == 10
+      and box_count == 0
+      and spill_count >= 1
+      and payout == 0
+      and (live_order and live_order.total_traded == 0 and live_order.total_units_traded == 0 or false),
+    "A nearby owned inserter should not get paid for a matching item that appeared in the box without any inserter delivery or manual attribution hint.",
+    {
+      "Create a funded order with one owned burner inserter nearby but no inserter delivery in flight.",
+      "Insert a matching item directly into the box without any attribution hint.",
+      "Reconcile and verify the item is refunded instead of being credited to the inserter owner.",
+    },
+    {
+      created_ok = created.ok,
+      owner_bind_ok = bind_result.ok,
+      min_price_set_ok = min_result and min_result.ok or false,
+      seller_before = seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      box_count = box_count,
+      spill_count = spill_count,
+      inserter_payout = payout,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+end
+
+local function setup_unowned_inserter_refund_case()
+  clear_area({{300, -4}, {308, 4}})
+  remote_call("credit_player", 63, 10)
+
+  local source = create_container("steel-chest", {300, 0})
+  local box = create_trade_box({302, 0})
+  local inserter, bind_result = create_burner_inserter({301, 0}, defines.direction.west, nil, nil)
+  source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+  local created = remote_call("create_order", box.unit_number, 63, "iron-ore", 10)
+
+  ensure_state().checkpoints["event_unowned_inserter"] = {
+    due_tick = game.tick + 240,
+    source = source,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+    owner_bind_skipped = bind_result.skipped == true,
+  }
+end
+
+local function check_unowned_inserter_refund_case()
+  local checkpoint = ensure_state().checkpoints["event_unowned_inserter"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  local after = snapshot()
+  local buyer_after = after.balances["63"] or 0
+  local box_count = checkpoint.box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local source_count = checkpoint.source.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local held_count = checkpoint.inserter.held_stack.valid_for_read and checkpoint.inserter.held_stack.count or 0
+  local spill_count = count_ground_items({{301, -1}, {303, 1}}, "iron-ore")
+  local live_order = find_order_row(after.orders, checkpoint.box_id)
+
+  add_result(
+    "Automation path: unowned inserter deliveries are refunded with no payout",
+    checkpoint.created_ok
+      and checkpoint.owner_bind_skipped
+      and buyer_after == 10
+      and box_count == 0
+      and (source_count + held_count + spill_count) >= 1
+      and (live_order and live_order.total_traded == 0 and live_order.total_units_traded == 0 or false),
+    "A matching item near an unowned inserter should never produce a paid settlement without an attributable seller.",
+    {
+      "Create a funded order and feed it with a burner inserter that has no owner binding.",
+      "Let the real automation run for several seconds.",
+      "Verify no paid settlement occurs and the order still records no trade.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      owner_bind_skipped = checkpoint.owner_bind_skipped,
+      buyer_after = buyer_after,
+      box_count = box_count,
+      source_count = source_count,
+      held_count = held_count,
+      spill_count = spill_count,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+
+  ensure_state().checkpoints["event_unowned_inserter"] = nil
+  ensure_state().event_unowned_inserter_done = true
+end
+
+local function run_order_item_filter_retarget_case()
+  clear_area({{310, -4}, {318, 4}})
+
+  local box = create_trade_box({314, 0})
+  local created = remote_call("create_order", box.unit_number, 64, "iron-ore", 10)
+  local initial_filter = box_filter_item(box)
+  local updated = remote_call("update_order_item", box.unit_number, "copper-ore")
+  local updated_filter = box_filter_item(box)
+
+  add_result(
+    "Order update: changing the requested item retargets trade-box filters",
+    created.ok and initial_filter == "iron-ore" and updated.ok and updated_filter == "copper-ore",
+    "Changing an order's item should immediately retarget the trade-box inventory filter to the new item.",
+    {
+      "Create an iron-ore order on a fresh trade box.",
+      "Record the initial inventory filter.",
+      "Update the order item to copper-ore and verify the filter changes with it.",
+    },
+    {
+      created_ok = created.ok,
+      initial_filter = initial_filter,
+      updated_ok = updated.ok,
+      updated_filter = updated_filter,
+    }
+  )
+end
+
+local function run_cancel_order_clears_filters_case()
+  clear_area({{320, -4}, {328, 4}})
+
+  local box = create_trade_box({324, 0})
+  local created = remote_call("create_order", box.unit_number, 65, "iron-ore", 10)
+  local before_filter = box_filter_item(box)
+  local cancelled = remote_call("update_order_status", box.unit_number, "cancelled")
+  remote_call("reconcile_now")
+  local after_filter = box_filter_item(box)
+
+  add_result(
+    "Order lifecycle: cancelling an order clears trade-box filters",
+    created.ok and before_filter == "iron-ore" and cancelled.ok and after_filter == nil,
+    "Cancelling an order should clear any inventory filter that was enforcing the old requested item.",
+    {
+      "Create an iron-ore order on a fresh trade box.",
+      "Cancel the order and run reconciliation once.",
+      "Verify the trade-box inventory filter is cleared.",
+    },
+    {
+      created_ok = created.ok,
+      before_filter = before_filter,
+      cancelled_ok = cancelled.ok,
+      after_filter = after_filter,
+    }
+  )
+end
+
+local function setup_team_wallet_credit_budget_case()
+  clear_area({{330, -4}, {340, 4}})
+  remote_call("test_set_player_force", 64, "team-c")
+  remote_call("test_set_player_force", 65, "team-c")
+
+  local box = create_trade_box({334, 0})
+  local inserter = create_burner_inserter({333, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local created = remote_call("create_order", box.unit_number, 64, "iron-ore", 10)
+  reset_reconcile_stats(false)
+  ensure_state().checkpoints["event_team_wallet_budget"] = {
+    stage = "wait_disabled",
+    due_tick = game.tick + 8,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+  }
+end
+
+local function check_team_wallet_credit_budget_case()
+  local checkpoint = ensure_state().checkpoints["event_team_wallet_budget"]
+  if not checkpoint or game.tick < checkpoint.due_tick then
+    return
+  end
+
+  if checkpoint.stage == "wait_disabled" then
+    checkpoint.disabled_before_credit = checkpoint.inserter.disabled_by_script
+    reset_reconcile_stats(false)
+    remote_call("credit_player", 65, 10)
+    checkpoint.stage = "wait_enabled"
+    checkpoint.due_tick = game.tick + 5
+    return
+  end
+
+  local after = snapshot()
+  local stats = reconcile_stats()
+  local processed = processed_count_for_box(stats, checkpoint.box_id)
+  add_result(
+    "Event queue: teammate wallet credit wakes shared-wallet budgets",
+    checkpoint.created_ok
+      and checkpoint.disabled_before_credit == true
+      and checkpoint.inserter.disabled_by_script == false
+      and processed >= 1
+      and (after.balances["64"] or 0) == 10
+      and (after.balances["65"] or 0) == 10,
+    "Crediting a teammate on the same shared wallet should wake active order budgets for that wallet's trade boxes.",
+    {
+      "Track players 64 and 65 onto the same team wallet.",
+      "Create an unfunded order for player 64 with a nearby inserter and wait for it to disable.",
+      "Credit player 65 and verify the shared-wallet order re-enables its inserter budget.",
+    },
+    {
+      created_ok = checkpoint.created_ok,
+      disabled_before_credit = checkpoint.disabled_before_credit,
+      disabled_after_credit = checkpoint.inserter.disabled_by_script,
+      processed = processed,
+      buyer_after = after.balances["64"] or 0,
+      teammate_after = after.balances["65"] or 0,
+      queue_size = stats.queue_size,
+    }
+  )
+
+  ensure_state().checkpoints["event_team_wallet_budget"] = nil
+  ensure_state().event_team_wallet_budget_done = true
+end
+
+local function setup_bulk_locked_price_case()
+  clear_area({{342, -4}, {354, 4}})
+  remote_call("credit_player", 66, 100)
+  local before = snapshot()
+  local seller_before = before.balances["58"] or 0
+
+  local source = create_container("steel-chest", {342, 0})
+  local box = create_trade_box({344, 0})
+  local inserter, bind_result, min_result = create_powered_bulk_inserter({343, 0}, defines.direction.west, 58, 1)
+  source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 5})
+  local created = remote_call("create_order", box.unit_number, 66, "iron-ore", 10)
+
+  ensure_state().checkpoints["scenario_t"] = {
+    stage = "wait_hold",
+    started_tick = game.tick,
+    seller_before = seller_before,
+    buyer_id = 66,
+    source = source,
+    box = box,
+    box_id = util.id_key(box.unit_number),
+    inserter = inserter,
+    created_ok = created.ok,
+    owner_bind_ok = bind_result.ok,
+    min_price_set_ok = min_result and min_result.ok or false,
+  }
+end
+
+local function finish_bulk_locked_price_case(ok, details)
+  add_result(
+    "Scenario T: Bulk inserter stacks settle at their locked pickup price",
+    ok,
+    "A held bulk stack should settle at the price locked when it was picked up, even if the order price changes before drop.",
+    {
+      "Create a funded 10-gold order for a powered bulk inserter delivering 5 items.",
+      "Wait for the inserter to hold the stack, then lower the order price to 6 before settlement.",
+      "Verify the entire stack still settles at the original 10-gold pickup price.",
+    },
+    details
+  )
+  ensure_state().checkpoints["scenario_t"] = nil
+  ensure_state().bulk_locked_price_done = true
+end
+
+local function check_bulk_locked_price_case()
+  local checkpoint = ensure_state().checkpoints["scenario_t"]
+  if not checkpoint then
+    return
+  end
+
+  if checkpoint.stage == "wait_hold" then
+    if checkpoint.inserter.held_stack.valid_for_read and checkpoint.inserter.held_stack.name == "iron-ore" then
+      checkpoint.hold_detected_tick = checkpoint.hold_detected_tick or game.tick
+      checkpoint.observed_held_count = checkpoint.inserter.held_stack.count
+      if game.tick > checkpoint.hold_detected_tick then
+        local updated = remote_call("update_order_price", checkpoint.box.unit_number, 6)
+        checkpoint.price_update_ok = updated and updated.ok == true
+        checkpoint.stage = "wait_settlement"
+        checkpoint.due_tick = game.tick + 240
+      end
+      return
+    end
+
+    if game.tick > checkpoint.started_tick + 240 then
+      finish_bulk_locked_price_case(false, {
+        reason = "bulk_inserter_never_held_stack",
+        created_ok = checkpoint.created_ok,
+        owner_bind_ok = checkpoint.owner_bind_ok,
+        min_price_set_ok = checkpoint.min_price_set_ok,
+      })
+    end
+    return
+  end
+
+  if game.tick < checkpoint.due_tick then
+    return
+  end
+
+  local after = snapshot()
+  local seller_after = after.balances["58"] or 0
+  local buyer_after = after.balances[tostring(checkpoint.buyer_id)] or 0
+  local live_order = find_order_row(after.orders, checkpoint.box_id)
+  finish_bulk_locked_price_case(
+    checkpoint.created_ok
+      and checkpoint.owner_bind_ok
+      and checkpoint.min_price_set_ok
+      and checkpoint.price_update_ok
+      and (checkpoint.observed_held_count or 0) > 1
+      and seller_after - checkpoint.seller_before == 50
+      and buyer_after == 50
+      and (live_order and live_order.total_units_traded == 5 and live_order.total_traded == 50 and live_order.last_trade_unit_price == 10 or false),
+    {
+      created_ok = checkpoint.created_ok,
+      owner_bind_ok = checkpoint.owner_bind_ok,
+      min_price_set_ok = checkpoint.min_price_set_ok,
+      price_update_ok = checkpoint.price_update_ok,
+      observed_held_count = checkpoint.observed_held_count or 0,
+      seller_before = checkpoint.seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      last_trade_unit_price = live_order and live_order.last_trade_unit_price or 0,
+    }
+  )
+end
+
+local function run_drop_into_entity_overflow_case()
+  clear_area({{356, -4}, {364, 4}})
+
+  local seller_id = 70
+  local before = snapshot()
+  local seller_before = before.balances[tostring(seller_id)] or 0
+  remote_call("credit_player", 67, 14)
+
+  local box = create_trade_box({360, 0})
+  local box_id = util.id_key(box.unit_number)
+  local created = remote_call("create_order", box.unit_number, 67, "iron-ore", 7)
+  local drop_results = {}
+  for i = 1, 3 do
+    box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+    drop_results[i] = remote_call("test_handle_drop_into_entity", box.unit_number, seller_id)
+  end
+
+  local after = snapshot()
+  local seller_after = after.balances[tostring(seller_id)] or 0
+  local buyer_after = after.balances["67"] or 0
+  local box_count = box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
+  local live_order = find_order_row(after.orders, box_id)
+
+  add_result(
+    "Event path: repeated drop-into-entity inserts respect affordability",
+    created.ok
+      and drop_results[1].ok
+      and drop_results[2].ok
+      and drop_results[3].ok
+      and seller_after - seller_before == 14
+      and buyer_after == 0
+      and box_count == 2
+      and (live_order and live_order.total_traded == 14 and live_order.total_units_traded == 2 or false),
+    "Repeated dropped-item inserts should keep settling until funds run out and then refund later inserts without overpaying.",
+    {
+      "Create a 7-gold order with buyer funds for exactly 2 items.",
+      "Insert 3 items one at a time through the drop-into-entity event path.",
+      "Verify only 2 sales settle and the third insert is refunded out of the box.",
+    },
+    {
+      created_ok = created.ok,
+      first_drop_ok = drop_results[1].ok,
+      second_drop_ok = drop_results[2].ok,
+      third_drop_ok = drop_results[3].ok,
+      seller_before = seller_before,
+      seller_after = seller_after,
+      buyer_after = buyer_after,
+      box_count = box_count,
+      order_total_traded = live_order and live_order.total_traded or 0,
+      order_total_units_traded = live_order and live_order.total_units_traded or 0,
+    }
+  )
+end
+
 local function write_report()
   local test_state = ensure_state()
   local pure = test_state.pure_result
   local passed = pure.passed
   local failed = pure.failed
+  local skipped = 0
   for _, result in ipairs(test_state.results) do
-    if result.ok then
+    local details = result.details or {}
+    if result.ok and (details.skipped or (details.joined and details.joined.skipped)) then
+      skipped = skipped + 1
+    elseif result.ok then
       passed = passed + 1
     else
       failed = failed + 1
     end
   end
 
+  local runtime_coverage = remote_call("test_coverage_report")
   local report = {
+    coverage = merge_coverage_reports(coverage.finish(coverage_start), runtime_coverage),
     pure = pure,
     scenarios = test_state.results,
     summary = {
       passed = passed,
       failed = failed,
+      skipped = skipped,
     },
   }
 
@@ -1292,7 +2628,6 @@ script.on_event(defines.events.on_tick, function(event)
   if not test_state.started and event.tick >= 10 then
     test_state.started = true
     test_state.pure_result = pure_suite.run()
-    run_ui_open_case()
     run_manual_trade_case()
     run_manual_overflow_case()
     setup_event_idle_boxes_case()
@@ -1309,6 +2644,13 @@ script.on_event(defines.events.on_tick, function(event)
   check_event_cancel_releases_budget_case()
   check_event_destroy_releases_budget_case()
   check_event_manual_dirty_settlement_case()
+  check_event_price_update_budget_case()
+  check_event_rotate_reconfigure_case()
+  check_bulk_full_stack_case()
+  check_bulk_partial_stack_case()
+  check_unowned_inserter_refund_case()
+  check_team_wallet_credit_budget_case()
+  check_bulk_locked_price_case()
 
   if test_state.started and test_state.event_idle_done and not test_state.event_order_queue_started then
     setup_event_order_queue_case()
@@ -1354,7 +2696,11 @@ script.on_event(defines.events.on_tick, function(event)
     not test_state.checkpoints["scenario_g"]
   then
     setup_price_lock_and_floor_case()
+    setup_bulk_full_stack_case()
+    setup_bulk_partial_stack_case()
     test_state.price_lock_case_started = true
+    test_state.bulk_full_stack_started = true
+    test_state.bulk_partial_stack_started = true
   end
 
   if
@@ -1381,9 +2727,79 @@ script.on_event(defines.events.on_tick, function(event)
     test_state.core_scenarios_started and
     test_state.contract_case_done and
     test_state.event_manual_dirty_done and
-    not test_state.finished and
-    event.tick >= 640
+    not test_state.extra_event_paths_started
   then
+    run_fast_transfer_withdrawal_redeposit_case()
+    run_drop_into_entity_event_case()
+    run_paused_order_fast_transfer_case()
+    setup_event_price_update_budget_case()
+    test_state.extra_event_paths_started = true
+  end
+
+  if
+    test_state.core_scenarios_started and
+    not test_state.edge_case_scenarios_started and
+    not test_state.checkpoints["scenario_b"] and
+    not test_state.checkpoints["scenario_c"] and
+    not test_state.checkpoints["scenario_g"]
+  then
+    run_fast_transfer_overflow_event_case()
+    run_fast_transfer_without_order_case()
+    run_unknown_manual_source_refund_case()
+    run_nearby_owned_inserter_no_claim_case()
+    run_order_item_filter_retarget_case()
+    run_cancel_order_clears_filters_case()
+    run_drop_into_entity_overflow_case()
+    setup_unowned_inserter_refund_case()
+    setup_team_wallet_credit_budget_case()
+    setup_bulk_locked_price_case()
+    test_state.edge_case_scenarios_started = true
+  end
+
+  if
+    test_state.extra_event_paths_started and
+    test_state.event_price_budget_done and
+    not test_state.event_rotate_reconfigure_started
+  then
+    setup_event_rotate_reconfigure_case()
+    test_state.event_rotate_reconfigure_started = true
+  end
+
+  if
+    test_state.core_scenarios_started and
+    test_state.contract_case_done and
+    test_state.event_manual_dirty_done and
+    test_state.event_price_budget_done and
+    test_state.event_rotate_reconfigure_done and
+    test_state.bulk_full_stack_done and
+    test_state.bulk_partial_stack_done and
+    test_state.event_unowned_inserter_done and
+    test_state.event_team_wallet_budget_done and
+    test_state.bulk_locked_price_done and
+    not test_state.app_event_cases_done
+  then
+    run_app_player_lifecycle_case()
+    run_app_force_events_case()
+    run_app_gui_context_case()
+    run_app_chart_tag_event_case()
+    test_state.app_event_cases_done = true
+  end
+
+  if
+    test_state.core_scenarios_started and
+    test_state.contract_case_done and
+    test_state.event_manual_dirty_done and
+    test_state.event_price_budget_done and
+    test_state.event_rotate_reconfigure_done and
+    test_state.bulk_full_stack_done and
+    test_state.bulk_partial_stack_done and
+    test_state.event_unowned_inserter_done and
+    test_state.event_team_wallet_budget_done and
+    test_state.bulk_locked_price_done and
+    test_state.app_event_cases_done and
+    not test_state.finished
+  then
+    run_ui_open_case()
     write_report()
   end
 end)
