@@ -59,7 +59,7 @@ async function runWithMode(mode, spaceAge, extraArgs, archive) {
   return fs.readFile(logPath, "utf8");
 }
 
-const vanillaLog = await runWithMode("vanilla", false, ["--test-scenario", `${mod.name}/trade-tests`, "--test-ticks", "700"]);
+const vanillaLog = await runWithMode("vanilla", false, ["--test-scenario", `${mod.name}/trade-tests`, "--test-ticks", "1200"]);
 const reportLine = vanillaLog.split(/\r?\n/).findLast((line) => line.includes(reportPrefix));
 if (!reportLine) {
   throw new Error("The vanilla scenario did not emit its test report.");

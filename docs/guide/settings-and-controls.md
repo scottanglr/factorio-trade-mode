@@ -14,23 +14,18 @@ You can open the main market window through:
 
 ## Contextual Panels
 
-Some UI appears only when it is relevant:
+Open a chest or inserter to use its trade controls.
 
 - Opening a `Trade Box` shows the `Trade order` side panel.
-- Selecting an inserter shows the `Trade stats` side panel.
+- Opening a `Sell Chest` shows its price list and stock. Purchases and withdrawals require reaching the chest.
+- Opening an inserter shows its offers and limits. Use **Set filter** for deliveries or **Set filter and accept** for purchases.
 
 This keeps most of the mod's UI close to the entity you are working with.
 
 ## Runtime Setting
 
-The mod currently exposes one gameplay-facing setting:
-
-- `Show Trade Box Chart Tags`
-
-What it does:
-
-- When enabled, active trade boxes appear on the map as chart tags.
-- When disabled, those tags are removed.
+- **Show Trade Box Chart Tags** displays chests with active buy orders on every team's map where charted.
+- **Sink payout as a fraction of RRP** sets the server-wide payout for goods consumed by Sink Chests. It defaults to one third. A value of 0 pauses consumption.
 
 ## Important Setting Scope
 
@@ -38,7 +33,7 @@ What it does:
 
 That means:
 
-- It affects the whole force.
+- It applies to all teams in the game.
 - It is not a personal preference per player.
 - Admin docs call this out explicitly because it matches how Factorio chart tags work.
 

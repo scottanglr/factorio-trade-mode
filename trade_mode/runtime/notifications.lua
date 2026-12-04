@@ -122,41 +122,6 @@ function notifications.notify_inserter_delivery_missing_box(inserter_record, ite
   )
 end
 
-function notifications.notify_inserter_delivery_price_below_minimum(
-  inserter_record,
-  item_name,
-  box_record,
-  settled_unit_price,
-  min_unit_price,
-  tick
-)
-  if
-    not inserter_record or
-    not inserter_record.owner_player_index or
-    settled_unit_price == nil or
-    min_unit_price == nil
-  then
-    return false
-  end
-  if not should_send_delivery_notification(inserter_record, "price-below-minimum", tick) then
-    return false
-  end
-
-  local box_id = box_record and box_record.box_id or inserter_record.pending_box_id
-  local box_label = box_record and location_or_id(box_record.entity, box_id) or ("[" .. tostring(box_id) .. "]")
-  return notifications.notify_player(
-    inserter_record.owner_player_index,
-    localised(
-      "notification-inserter-delivery-blocked-price-below-minimum",
-      location_or_id(inserter_record.entity, inserter_record.inserter_id),
-      item_name or {"trade-mode.unknown"},
-      box_label,
-      format.localised_money(settled_unit_price),
-      format.localised_money(min_unit_price)
-    )
-  )
-end
-
 function notifications.notify_contract_assigned(contract, assignee_player_index)
   if not contract or not contract.creator_id then
     return false

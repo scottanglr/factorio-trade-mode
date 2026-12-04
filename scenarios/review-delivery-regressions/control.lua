@@ -36,8 +36,8 @@ script.on_event(defines.events.on_tick, function()
   local second = make("inserter", 1, 0, defines.direction.east)
   call("test_set_inserter_owner", first.unit_number, 91)
   call("test_set_inserter_owner", second.unit_number, 92)
-  call("test_set_inserter_min_price", first.unit_number, 1)
-  call("test_set_inserter_min_price", second.unit_number, 1)
+
+
   call("credit_player", 90, 100)
   assert(call("create_order", box.unit_number, 90, "iron-ore", 10).ok)
   first.held_stack.set_stack({name="iron-ore",count=1})

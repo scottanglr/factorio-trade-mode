@@ -12,15 +12,12 @@ local DEFAULT_WIDGET_WIDTH = 360
 local DEFAULT_WIDGET_HEIGHT = 140
 local SERIES_NAME = "gold"
 
+local function format_axis_number(value)
+  return (string.format("%.2f", value):gsub("0+$", ""):gsub("%.$", ""))
+end
+
 local function format_gold_axis_label(value)
-  local numeric = tonumber(value) or 0
-  local rounded
-  if numeric >= 0 then
-    rounded = math.floor(numeric + 0.5)
-  else
-    rounded = math.ceil(numeric - 0.5)
-  end
-  return tostring(rounded) .. "g"
+  return format_axis_number(value) .. "g"
 end
 
 local function ensure_runtime_charts()
@@ -179,7 +176,16 @@ function charts.series_color(index)
   return factorio_charts.get_series_color(index)
 end
 
-function charts.render_multi_series_camera(player, parent, chart_key, series_map, tooltip, widget_width, widget_height)
+function charts.series_limit()
+  return factorio_charts.get_max_series and factorio_charts.get_max_series() or 12
+end
+
+local function time_ago(seconds)
+  if seconds == 0 then return "0" end
+  return "-" .. format_axis_number(seconds / 60) .. "m"
+end
+
+function charts.render_multi_series_camera(player, parent, chart_key, series_map, tooltip, widget_width, widget_height, options)
   if not player or not player.valid then
     return false
   end
@@ -208,6 +214,11 @@ function charts.render_multi_series_camera(player, parent, chart_key, series_map
     widget_height = widget_height,
   })
   local data, counts, sums = to_ring_buffer_from_map(series_map)
+  -- Factorio Charts ranks colours by sum, breaking ties alphabetically. Equal
+  -- sort weights keep a team's colour consistent across metrics and refreshes.
+  if options and options.alphabetical then
+    for name in pairs(sums) do sums[name] = 0 end
+  end
   local render_line_graph = (factorio_charts.render and factorio_charts.render.line_graph) or factorio_charts.render_line_graph
   local ordered_sums, line_ids = render_line_graph(surface_data.surface, render_state.chunk, {
     data = data,
@@ -215,7 +226,16 @@ function charts.render_multi_series_camera(player, parent, chart_key, series_map
     length = #data,
     counts = counts,
     sum = sums,
-    label_format = format_gold_axis_label,
+    label_format = options and options.items and format_axis_number or format_gold_axis_label,
+    y_range = "zero",
+    nice_ticks = true,
+    grid_lines = 5,
+    line_px = 2,
+    x_axis = options and options.bucket_seconds and {
+      ticks_per_point = options.bucket_seconds * constants.ticks.second,
+      labels = 6,
+      format = time_ago,
+    },
     camera_zoom = camera.zoom,
     ttl = math.max(constants.ticks.ui_refresh * 2, constants.ticks.second),
     viewport_width = VIEWPORT_WIDTH,

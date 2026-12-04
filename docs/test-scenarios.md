@@ -74,7 +74,6 @@ The log prints `SPACE_AGE_TRADE_TESTS_PASSED` after the scenario checks normal-q
 - Name: Inserter-owned automation trade attribution
 - Setup:
   - Create a source chest, a burner inserter, and a trade box in a straight line.
-  - Set inserter minimum acceptable price to `1`.
   - Credit buyer account 20 with 100 gold and create a `3 x iron-ore @ 10` order.
   - Let the inserter run for 240 ticks.
 - Binary pass condition:
@@ -85,7 +84,6 @@ The log prints `SPACE_AGE_TRADE_TESTS_PASSED` after the scenario checks normal-q
 - Name: Insufficient-funds rejection with no item movement
 - Setup:
   - Create the same burner-inserter automation path.
-  - Set inserter minimum acceptable price to `1`.
   - Create an order for buyer account 21 with zero gold.
   - Let the automation run for 240 ticks.
 - Binary pass condition:
@@ -96,7 +94,6 @@ The log prints `SPACE_AGE_TRADE_TESTS_PASSED` after the scenario checks normal-q
 - Name: Inserter overflow leaves the unaffordable remainder unsold
 - Setup:
   - Credit buyer account 24 with 25 gold.
-  - Set inserter minimum acceptable price to `1`.
   - Feed 3 `iron-ore` into a trade box through a burner inserter at 10 gold each.
   - Let the automation settle only the affordable 2 ore.
 - Binary pass condition:
@@ -104,13 +101,14 @@ The log prints `SPACE_AGE_TRADE_TESTS_PASSED` after the scenario checks normal-q
 
 ## Scenario K
 
-- Name: Inserter price lock and supplier floor-price enforcement
+- Name: Inserter price lock and offer approval
 - Setup:
-  - Create a burner inserter owned by seller `1`, and set inserter minimum acceptable price to `9`.
+  - Create a burner inserter owned by seller `1`.
   - Create an order `1 x iron-ore @ 10` with two ore already waiting, then wait until the inserter is holding the first stack and lower the order to `1`.
-  - After first settlement, lower order price to `8` and wait for reconciliation with the extra ore still queued.
+  - Leave the offer at `1` long enough to verify the second ore waits, then raise the offer to `12`.
+  - After the second sale, lower the offer to `11` and add a third ore.
 - Binary pass condition:
-  - The first in-flight inserter delivery settles at `10` (locked pickup price), then no second settlement happens below the inserter minimum.
+  - The first delivery settles at its locked price of `10`. The second ore sells for `12` and the third ore sells for `11` with the initial minimum still in effect.
 
 ## Scenario D
 
@@ -154,9 +152,9 @@ The log prints `SPACE_AGE_TRADE_TESTS_PASSED` after the scenario checks normal-q
 - Name: Price updates wake inserter budgets
 - Setup:
   - Create an order that is unaffordable at its initial unit price and wait for the nearby inserter to be script-disabled.
-  - Lower the order price to a value the buyer can afford.
+  - Lower the order price to a value the buyer can afford, then approve it from remote view.
 - Binary pass condition:
-  - The box is dirtied by the price update and the nearby inserter is re-enabled with an affordable stack limit.
+  - The price update dirties the box and the inserter stays paused until approval. Approval restores the affordable stack limit.
 
 ## Scenario Q
 

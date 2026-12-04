@@ -1,4 +1,5 @@
 local contracts = require("trade_mode.core.contracts")
+local constants = require("trade_mode.runtime.constants")
 local inserter_stats = require("trade_mode.core.inserter_stats")
 local ledger = require("trade_mode.core.ledger")
 local lib = require("tests.test_lib")
@@ -125,6 +126,21 @@ function suite.run()
           })
         end)
         lib.assert_false(ok)
+      end,
+    },
+    {
+      name = "legacy orders gain per-item listings without losing their existing IDs",
+      run = function()
+        local state = {}
+        local iron = orders.create_order(state, {box_id = 1, buyer_id = 2, item_name = "iron-ore", unit_price = 7}).order
+        state.box_items = nil
+        orders.normalize(state)
+        local copper = orders.create_order(state, {box_id = 1, buyer_id = 2, item_name = "copper-ore", unit_price = 5}).order
+        lib.assert_equal(#orders.for_box(state, 1), 2)
+        lib.assert_equal(orders.get_by_box_id(state, 1, "iron-ore").id, iron.id)
+        orders.cancel_order(state, iron.id)
+        lib.assert_equal(orders.get_by_box_id(state, 1).id, copper.id)
+        lib.assert_equal(orders.get_by_box_id(state, 1, "iron-ore"), nil)
       end,
     },
     {
@@ -395,6 +411,16 @@ function suite.run()
       end,
     },
     {
+      name = "default UBI starts at zero and rises with ore throughput",
+      run = function()
+        local bank = {}
+        local rate = ubi.compute_gold_per_second(constants.ubi, 0)
+        lib.assert_equal(rate, 0)
+        lib.assert_equal(ubi.accrue_gold(bank, rate), 0)
+        lib.assert_true(ubi.compute_gold_per_second(constants.ubi, 60) > 0)
+      end,
+    },
+    {
       name = "higher ore throughput produces higher or equal UBI payout",
       run = function()
         local config = {
@@ -532,6 +558,27 @@ function suite.run()
       end,
     },
     {
+      name = "team comparisons separate wallet flows and align inactive teams",
+      run = function()
+        local state = {}
+        metrics.record_trade(state, 50, 100, 1, 2, "north", "south")
+        metrics.record_trade(state, 51, 7, 1, 2, "north", "south")
+        metrics.record_trade(state, 60, 3, 2, 1, "south", "north")
+        metrics.record_trade(state, 60, 11, 1, 1, "north", "north")
+        metrics.record_ubi(state, 60, 2, nil, "north")
+        metrics.record_team_amount(state, "sink", 56, "south", 4)
+        metrics.record_team_amount(state, "ore", 55, "north", 13)
+        local teams = graph_series.team_history(state, 60, 10, 2, {"north", "south", "idle"})
+        lib.assert_equal(table.concat(teams.north.income, ","), "0,5")
+        lib.assert_equal(table.concat(teams.south.income, ","), "7,4")
+        lib.assert_equal(table.concat(teams.north.purchases, ","), "7,0")
+        lib.assert_equal(table.concat(teams.south.purchases, ","), "0,3")
+        lib.assert_equal(table.concat(teams.north.ore, ","), "13,0")
+        lib.assert_equal(table.concat(teams.idle.income, ","), "0,0")
+        lib.assert_equal(metrics.sum_window(state, "traded", 60, 10, "north"), 18)
+      end,
+    },
+    {
       name = "series honors force filtering",
       run = function()
         local state = {}
@@ -663,12 +710,10 @@ function suite.run()
           }
           lib.assert_true(notifications.notify_inserter_delivery_missing_box(inserter_record, "iron-ore", "box-1", 100))
           lib.assert_false(notifications.notify_inserter_delivery_missing_box(inserter_record, "iron-ore", "box-1", 101))
-          lib.assert_true(notifications.notify_inserter_delivery_price_below_minimum(inserter_record, "iron-ore", {box_id = "box-1"}, 9, 10, 102))
           lib.assert_true(notifications.notify_inserter_delivery_missing_box(inserter_record, "iron-ore", "box-1", 701))
-          lib.assert_equal(#printed, 3)
+          lib.assert_equal(#printed, 2)
           lib.assert_equal(printed[1][1], "trade-mode.notification-inserter-delivery-blocked-missing-box")
-          lib.assert_equal(printed[2][1], "trade-mode.notification-inserter-delivery-blocked-price-below-minimum")
-          lib.assert_equal(printed[3][1], "trade-mode.notification-inserter-delivery-blocked-missing-box")
+          lib.assert_equal(printed[2][1], "trade-mode.notification-inserter-delivery-blocked-missing-box")
         end)
         runtime.delivery_notification_cooldowns = previous_cooldowns
         game = previous_game

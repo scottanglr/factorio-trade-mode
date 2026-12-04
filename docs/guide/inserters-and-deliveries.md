@@ -4,9 +4,9 @@
 
 The mod supports both hand-delivered trade and automated logistics. Inserters are treated as first-class trade helpers rather than passive item movers.
 
-## Selecting An Inserter
+## Opening An Inserter
 
-When you select an inserter, the mod can show a `Trade stats` side panel with:
+Opening an inserter in person or from remote view shows its `Trade stats` side panel with:
 
 - Owner
 - Pending trade box
@@ -14,7 +14,11 @@ When you select an inserter, the mod can show a `Trade stats` side panel with:
 - Last recipient
 - Last trade time
 
-This is the fastest way to check whether an automated delivery line is actually earning money.
+An inserter remembers a minimum for each item it supplies to a Trade Box. **Set filter** selects a specific item. If an offer drops below its minimum, use the price approval button to resume that item. The other items keep their own limits.
+
+For an inserter pulling from a Sell Chest, choose **Set filter and accept** beside each item you want. The price you accept becomes the maximum. The panel shows filter usage, the current price, your limit, and waiting conditions such as low funds or empty stock.
+
+A blinking gold coin above an inserter means a trade it could otherwise make needs setup or price approval. Open the arm to configure its first purchase from a Sell Chest, restore a purchase filter, or approve a price that moved beyond your limit. The coin is hidden while the arm is carrying goods, the destination is full, or the trade lacks stock, funds, or power.
 
 ## How Inserter Ownership Works
 

@@ -96,11 +96,12 @@ Factorio does not expose a single pre-insert chest event that gives both exact q
 - The documented `LuaEntity::disabled_by_script` inserter control plus `held_stack` / `pickup_target` / `drop_target` support lets the adapter prevent unaffordable automated deliveries before the item settles into the trade box in the normal case.
 - `LuaEntity::inserter_stack_size_override` is used as a dynamic affordability cap while automated trading is enabled, so regular inserters stay at `1` while bulk inserters can move full or partial affordable stacks.
 
-### Price tamper protection (inserter floor + in-flight lock)
+### Inserter offer approval and in-flight price locking
 
 - `LuaEntity::held_stack` is sampled to detect an in-flight inserter delivery and lock a per-delivery unit price before settlement.
-- `LuaEntity::disabled_by_script` is used to block new inserter deliveries when order price is below supplier-configured inserter minimum.
-- `on_gui_text_changed` + `on_gui_click` with a `textfield` and button are used to configure inserter minimum acceptable price from the selected-inserter side panel.
+- `LuaEntity::disabled_by_script` is used to block new inserter deliveries when the order price is below the inserter's accepted minimum.
+- `on_gui_click` records the displayed offer when the supplier clicks **Accept new price**.
+- While `LuaPlayer::controller_type` is `remote`, trade panels appear in `LuaGui::left` as the player opens an entity.
 
 Inference:
 Factorio does not expose a dedicated "item picked up by inserter" event with immutable per-stack metadata. The adapter therefore locks delivery price from repeated `held_stack` observation and preserves that locked value until settlement/refund.
@@ -114,13 +115,13 @@ Factorio does not expose a dedicated "item picked up by inserter" event with imm
 
 - Because manual insert events fire after the interaction, insufficient-funds handling removes the inserted item immediately and returns it to the player inventory when possible, with spill fallback only if the return insert cannot fit.
 
-## Checklist: Price Lock + Inserter Minimum Price
+## Checklist: Price Lock And Offer Approval
 
 - [x] `LuaEntity::held_stack` used to capture and preserve in-flight delivery unit price.
-- [x] `LuaEntity::disabled_by_script` used to block new deliveries when order price is below inserter minimum.
+- [x] `LuaEntity::disabled_by_script` used to block new deliveries while an offer below the minimum awaits approval.
 - [x] `LuaEntity::inserter_stack_size_override` used in documented reset-safe mode (`0` reset, dynamic affordable cap while enabled).
-- [x] GUI edits use documented events and element types (`textfield` + `on_gui_text_changed`, button + `on_gui_click`).
+- [x] Offer approval uses a button and `on_gui_click`.
 - [x] Integration tests cover:
   - locked in-flight price settlement despite later order price edits,
-  - below-floor rejection for future inserter deliveries,
-  - pre-existing automated and overflow paths under the new floor requirement.
+  - automatic deliveries at or above the accepted price and approval for lower offers,
+  - pre-existing automated and overflow paths with automatic initial acceptance.

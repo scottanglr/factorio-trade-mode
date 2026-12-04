@@ -48,14 +48,14 @@ local function bucketed_series(state, window_name, current_second, window_second
   return output
 end
 
-function series.per_player_income(state, current_second, window_seconds, bucket_count, force_name, player_filter)
+function series.per_player_income(state, current_second, window_seconds, bucket_count, force_name, player_filter, include_ubi)
   metrics.normalize(state)
   util.assert_non_negative_integer(current_second, "current_second")
   util.assert_positive_integer(window_seconds, "window_seconds")
   util.assert_positive_integer(bucket_count, "bucket_count")
 
   local traded = state.windows.traded
-  local ubi = state.windows.ubi
+  local ubi = include_ubi ~= false and state.windows.ubi or {}
   local by_player = {}
   local totals = {}
 
@@ -131,12 +131,45 @@ function series.per_player_income(state, current_second, window_seconds, bucket_
   return rows
 end
 
+function series.per_player_trade(state, current_second, window_seconds, bucket_count, force_name, player_filter)
+  return series.per_player_income(state, current_second, window_seconds, bucket_count, force_name, player_filter, false)
+end
+
 function series.trade(state, current_second, window_seconds, bucket_count, force_name)
   return bucketed_series(state, "traded", current_second, window_seconds or DEFAULT_WINDOW, bucket_count or DEFAULT_BUCKET_COUNT, force_name)
 end
 
 function series.ubi(state, current_second, window_seconds, bucket_count, force_name)
   return bucketed_series(state, "ubi", current_second, window_seconds or DEFAULT_WINDOW, bucket_count or DEFAULT_BUCKET_COUNT, force_name)
+end
+
+-- Read each window once. Every team uses the same bucket boundaries, including
+-- periods when its players were offline or its machines were idle.
+function series.team_history(state, current_second, window_seconds, bucket_count, names)
+  metrics.normalize(state)
+  local first = current_second - window_seconds + 1
+  local history = {}
+  for _, name in ipairs(names) do history[name] = {} end
+  for _, metric in ipairs({"sales", "purchases", "ubi", "sink", "ore"}) do
+    for _, team in pairs(history) do
+      local values = {}
+      for index = 1, bucket_count do values[index] = 0 end
+      team[metric] = values
+    end
+    for second, bucket in pairs(state.windows[metric]) do
+      if second >= first and second <= current_second then
+        local index = bucket_index_for_second(second, first, window_seconds, bucket_count)
+        for name, amount in pairs(bucket.by_force) do
+          local team = history[name]
+          if team then team[metric][index] = team[metric][index] + amount end
+        end
+      end
+    end
+  end
+  for _, team in pairs(history) do
+    team.income = series.combine(series.combine(team.sales, team.ubi), team.sink)
+  end
+  return history
 end
 
 function series.combine(left, right)

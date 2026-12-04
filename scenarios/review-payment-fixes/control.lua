@@ -14,7 +14,7 @@ script.on_event(defines.events.on_tick,function(e)
   local br=entities.register_trade_box(box)
   local order=orders.create_order(root.orders,{box_id=br.box_id,buyer_id=buyer,item_name='iron-ore',unit_price=10}).order
   local arm=make('inserter',x-1)
-  local ar=entities.register_inserter(arm);ar.owner_player_index=seller;entities.set_inserter_min_price(ar,1)
+  local ar=entities.register_inserter(arm);ar.owner_player_index=seller
   local source=make('iron-chest',x-2)
   ledger.credit(root.ledger,buyer,100,'test')
   return box,br,order,arm,ar,source
@@ -26,6 +26,8 @@ script.on_event(defines.events.on_tick,function(e)
  temp[1].transfer_stack(arm.held_stack)
  trade.reconcile_all_boxes(2)
  orders.update_order(root.orders,order.id,{unit_price=1})
+ assert(not entities.accept_inserter_price(ar,{order_id=order.id,item_name=order.item_name,unit_price=10}),'a stale offer cannot be approved')
+ assert(entities.accept_inserter_price(ar,{order_id=order.id,item_name=order.item_name,unit_price=1}),'the current offer can be approved')
  arm.held_stack.transfer_stack(temp[1])
  trade.reconcile_all_boxes(100)
  box.get_inventory(defines.inventory.chest)[1].transfer_stack(arm.held_stack)

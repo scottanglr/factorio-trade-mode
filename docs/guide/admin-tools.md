@@ -10,8 +10,8 @@ There is no dedicated admin tab.
 
 Admin-relevant live diagnostics are split between:
 
-- The `Market` tab summary (last-minute trade, last-minute UBI, ore throughput, and UBI formula variables/sample).
-- The `Economy` tab (income graphs and top earners/spenders for the current force).
+- The `Market` tab summary shows last-minute trade and UBI for your team, plus the server ore throughput and shared per-team UBI calculation.
+- The `Economy` tab compares team income, purchases, UBI, sink payouts and ore consumption. Each viewer can choose which teams appear.
 
 ## Slash Commands
 

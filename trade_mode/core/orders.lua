@@ -24,6 +24,13 @@ local function ensure_state(state)
   state.next_id = state.next_id or 1
   state.by_id = state.by_id or {}
   state.by_box_id = state.by_box_id or {}
+  if not state.box_items then
+    state.box_items = {}
+    for box, id in pairs(state.by_box_id) do
+      local order = state.by_id[id]
+      if order then state.box_items[box] = {[order.item_name] = id} end
+    end
+  end
   return state
 end
 
@@ -57,7 +64,8 @@ function orders.create_order(state, fields)
   end
 
   local box_id = normalize_box_id(fields.box_id)
-  if state.by_box_id[box_id] ~= nil then
+  local items = state.box_items[box_id] or {}
+  if items[fields.item_name] then
     return {
       ok = false,
       error = "box_already_has_order",
@@ -86,7 +94,9 @@ function orders.create_order(state, fields)
   }
 
   state.by_id[order.id] = order
-  state.by_box_id[box_id] = order.id
+  items[order.item_name] = order.id
+  state.box_items[box_id] = items
+  state.by_box_id[box_id] = state.by_box_id[box_id] or order.id
   state.next_id = state.next_id + 1
   return {
     ok = true,
@@ -98,14 +108,26 @@ function orders.get_by_id(state, order_id)
   return get_order(state, order_id)
 end
 
-function orders.get_by_box_id(state, box_id)
+function orders.get_by_box_id(state, box_id, item_name)
   ensure_state(state)
-  local order_id = state.by_box_id[normalize_box_id(box_id)]
+  local key = normalize_box_id(box_id)
+  if item_name then return state.by_id[(state.box_items[key] or {})[item_name]] end
+  local order_id = state.by_box_id[key]
   if order_id == nil then
     return nil
   end
 
   return state.by_id[order_id]
+end
+
+function orders.for_box(state, box_id)
+  ensure_state(state)
+  local list = {}
+  for _, id in pairs(state.box_items[normalize_box_id(box_id)] or {}) do
+    list[#list + 1] = state.by_id[id]
+  end
+  table.sort(list, function(a, b) return a.id < b.id end)
+  return list
 end
 
 function orders.update_order(state, order_id, fields)
@@ -120,6 +142,10 @@ function orders.update_order(state, order_id, fields)
   if fields.item_name ~= nil then
     util.assert_non_empty_string(fields.item_name, "item_name")
     if order.item_name ~= fields.item_name then
+      local items = state.box_items[order.box_id]
+      if not items or items[fields.item_name] then return {ok = false, error = "box_already_has_order"} end
+      items[order.item_name] = nil
+      items[fields.item_name] = order.id
       order.first_fill_notified = false
       order.seller_first_fill_notified = {}
     end
@@ -163,7 +189,13 @@ function orders.cancel_order(state, order_id, tick)
   order.status = "cancelled"
   order.updated_tick = tick or order.updated_tick
   order.cancelled_tick = tick or order.updated_tick
-  state.by_box_id[order.box_id] = nil
+  local items = state.box_items[order.box_id]
+  if items and items[order.item_name] == order.id then
+    items[order.item_name] = nil
+    local first = orders.for_box(state, order.box_id)[1]
+    state.by_box_id[order.box_id] = first and first.id
+    if not first then state.box_items[order.box_id] = nil end
+  end
 
   return {
     ok = true,

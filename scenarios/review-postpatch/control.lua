@@ -31,7 +31,7 @@ script.on_event(defines.events.on_tick,function()
     local e=surface.create_entity{name="bulk-inserter",position={x,0},direction=defines.direction.west,force="player"}
     local r=entities.register_inserter(e)
     r.owner_player_index=owner
-    entities.set_inserter_min_price(r,1)
+
     return e
   end
   local b,r=box(0,301,"iron-ore")

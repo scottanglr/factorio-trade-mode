@@ -1,6 +1,6 @@
 param(
   [string]$GameRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) "factorio-game"),
-  [int]$UntilTick = 700
+  [int]$UntilTick = 1200
 )
 
 $ErrorActionPreference = "Stop"

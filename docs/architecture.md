@@ -66,7 +66,7 @@ Order and contract records persist explicit wallet routing fields:
 
 Tracked inserter runtime records also persist:
 
-- `inserter.min_unit_price` (supplier floor price, required for automated selling).
+- `inserter.accepted_unit_price` and the target order identity (the minimum unit price for automated selling).
 - `inserter.pending_unit_price` (locked pickup price for in-flight settlement).
 
 Wallet ids are either:

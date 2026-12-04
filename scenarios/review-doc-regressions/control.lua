@@ -35,7 +35,7 @@ script.on_event(defines.events.on_tick,function(event)
     local arm=make("inserter",-1)
     local ar=entities.register_inserter(arm)
     ar.owner_player_index=2002
-    entities.set_inserter_min_price(ar,1)
+
     arm.held_stack.set_stack{name="iron-ore",count=1}
     trade.reconcile_all_boxes(event.tick)
     local other_inventory=game.create_inventory(1)
@@ -53,7 +53,7 @@ script.on_event(defines.events.on_tick,function(event)
     script.raise_script_built{entity=paused_arm}
     paused_arm.get_fuel_inventory().insert{name="coal",count=10}
     make("iron-chest",8).insert{name="iron-ore",count=5}
-    call("test_set_inserter_min_price",paused_arm.unit_number,1)
+
     call("reconcile_now")
     local disabled_while_paused=paused_arm.disabled_by_script
     call("update_order_status",paused_box.unit_number,"cancelled")

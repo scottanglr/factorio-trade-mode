@@ -72,12 +72,16 @@ local function check_platform_placement()
   }))
   assert(platform.apply_starter_pack(true))
   local chest_conditions = prototypes.entity["steel-chest"].surface_conditions
-  local trade_box_conditions = prototypes.entity["trade-box"].surface_conditions
-  assert(#trade_box_conditions == #chest_conditions)
   local blocked = false
-  for index, condition in ipairs(chest_conditions) do
-    local actual = trade_box_conditions[index]
-    assert(actual.property == condition.property and actual.min == condition.min and actual.max == condition.max)
+  for _, name in ipairs({"trade-box", "trade-sell-chest", "trade-sink-chest"}) do
+    local conditions = prototypes.entity[name].surface_conditions
+    assert(#conditions == #chest_conditions)
+    for index, condition in ipairs(chest_conditions) do
+      local actual = conditions[index]
+      assert(actual.property == condition.property and actual.min == condition.min and actual.max == condition.max)
+    end
+  end
+  for _, condition in ipairs(chest_conditions) do
     local value = platform.surface.get_property(condition.property)
     blocked = blocked or (condition.min and value < condition.min) or (condition.max and value > condition.max)
   end

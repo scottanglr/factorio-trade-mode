@@ -52,6 +52,10 @@ When payment succeeds:
 - The contract becomes `Completed`.
 - The paid time is recorded internally for status display.
 
+## Deleting A Contract
+
+Select an open or assigned contract you created and click `Delete contract`. This removes it from the list without transferring the reward. If the contract was assigned, the mod notifies the assignee when they are online. Completed contracts stay in the list.
+
 ## What The Contracts Tab Shows
 
 The UI is split into two main parts:

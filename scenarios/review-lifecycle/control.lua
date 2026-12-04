@@ -6,7 +6,7 @@ local ledger=require("__factorio-trade-mode__.trade_mode.core.ledger")
 local gui=require("__factorio-trade-mode__.trade_mode.runtime.gui")
 local constants=require("__factorio-trade-mode__.trade_mode.runtime.constants")
 local function emit(name,data)
-  local checks = {open_during_delivery=function(data) return data.seller_balance == 10 and data.total_traded == 10 end,periodic_gui_refresh=function(data) return data.previous_price_field_valid and data.previous_hud_valid and data.new_price_field_present end}
+  local checks = {open_during_delivery=function(data) return data.seller_balance == 10 and data.total_traded == 10 end,periodic_gui_refresh=function(data) return data.previous_accept_button_valid and data.previous_hud_valid and data.new_accept_button_present end}
   assert(checks[name] and checks[name](data), name .. ': ' .. helpers.table_to_json(data))
   log('LIFECYCLE_REVIEW ' .. name .. ' ' .. helpers.table_to_json(data))
 end
@@ -26,7 +26,7 @@ script.on_event(defines.events.on_tick,function()
   local arm=surface.create_entity{name="inserter",position={-1,0},direction=defines.direction.west,force="player"}
   local ar=entities.register_inserter(arm)
   ar.owner_player_index=402
-  entities.set_inserter_min_price(ar,1)
+
   arm.held_stack.set_stack{name="iron-ore",count=1}
   trade.reconcile_all_boxes(game.tick)
   arm.held_stack.clear()
@@ -61,12 +61,12 @@ script.on_event(defines.events.on_tick,function()
   for _,key in ipairs{"top","left","relative","screen","center","goal"} do player.gui[key]=node() end
   game=setmetatable({players={[403]=player}},{__index=function(_,key) return original_game[key] end})
   local ok,err=pcall(function()
-    gui.show_selected_inserter(player)
+    gui.show_inserter_panel(player, arm)
     gui.refresh_context_panels(player)
-    local field=find(player.gui.relative,constants.gui.inserter_min_price)
+    local button=find(player.gui.relative,constants.gui.inserter_accept_price)
     local hud=find(player.gui.top,constants.gui.hud_root)
     gui.refresh_context_panels(player)
-    emit("periodic_gui_refresh",{previous_price_field_valid=field.valid,previous_hud_valid=hud.valid,new_price_field_present=find(player.gui.relative,constants.gui.inserter_min_price)~=nil})
+    emit("periodic_gui_refresh",{previous_accept_button_valid=button.valid,previous_hud_valid=hud.valid,new_accept_button_present=find(player.gui.relative,constants.gui.inserter_accept_price)~=nil})
   end)
   game=original_game
   if not ok then emit("fixture_error",{error=tostring(err)}) end

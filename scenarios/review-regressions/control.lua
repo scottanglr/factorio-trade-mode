@@ -62,7 +62,7 @@ script.on_event(defines.events.on_tick, function()
   local arm = make("inserter",19,0,defines.direction.west)
   local record = entities.register_inserter(arm)
   record.owner_player_index = 205
-  entities.set_inserter_min_price(record,1)
+
   local locked_order = buy(lockbox,204,"iron-ore",10)
   ledger.credit(root.ledger,204,100,"review")
   arm.held_stack.set_stack({name="iron-ore",count=1})

@@ -41,6 +41,7 @@ local constants = {
     contract_assign = "trade_mode_contract_assign",
     contract_unassign = "trade_mode_contract_unassign",
     contract_pay = "trade_mode_contract_pay",
+    contract_delete = "trade_mode_contract_delete",
     market_tab = "trade_mode_market_tab",
     contracts_tab = "trade_mode_contracts_tab",
     economy_tab = "trade_mode_economy_tab",
@@ -49,17 +50,23 @@ local constants = {
     window_balance = "trade_mode_window_balance",
     selected_contract = "trade_mode_selected_contract",
     inserter_panel = "trade_mode_inserter_panel",
-    inserter_min_price = "trade_mode_inserter_min_price",
-    inserter_min_price_save = "trade_mode_inserter_min_price_save",
+    inserter_accept_price = "trade_mode_inserter_accept_price",
     inserter_reset_pending = "trade_mode_inserter_reset_pending",
     inserter_debug_toggle = "trade_mode_inserter_debug_toggle",
     inserter_feedback = "trade_mode_inserter_feedback",
   },
 
   ubi = {
-    base_income = 2,
-    income_scale = 0.08,
+    base_income = 0,
+    income_scale = 0.004,
     income_exponent = 0.85,
+  },
+
+  starter_rail_kit = {
+    {name = "rail", count = 300},
+    {name = "locomotive", count = 1},
+    {name = "cargo-wagon", count = 5},
+    {name = "train-stop", count = 2},
   },
 
   ore_names = {

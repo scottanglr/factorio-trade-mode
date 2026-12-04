@@ -8,6 +8,10 @@ local function ensure_state(state)
   state.windows = state.windows or {}
   state.windows.traded = state.windows.traded or {}
   state.windows.ubi = state.windows.ubi or {}
+  state.windows.sales = state.windows.sales or {}
+  state.windows.purchases = state.windows.purchases or {}
+  state.windows.sink = state.windows.sink or {}
+  state.windows.ore = state.windows.ore or {}
   state.snapshots = state.snapshots or {}
   state.snapshots.active_orders = state.snapshots.active_orders or 0
   state.snapshots.active_contracts = state.snapshots.active_contracts or 0
@@ -68,34 +72,50 @@ local function aggregate_actor_map(bucket_map, current_second, window_seconds, f
   return rows
 end
 
-function metrics.record_trade(state, second, amount, payer_id, recipient_id, force_name)
+function metrics.record_team_amount(state, window, second, force_name, amount)
+  if amount <= 0 or not force_name then return end
+  local bucket = ensure_bucket(ensure_state(state).windows[window], second)
+  bucket.total = bucket.total + amount
+  bucket.by_force[force_name] = (bucket.by_force[force_name] or 0) + amount
+end
+
+function metrics.record_trade(state, second, amount, payer_id, recipient_id, force_name, seller_force)
   ensure_state(state)
   util.assert_non_negative_integer(second, "second")
   util.assert_positive_integer(amount, "amount")
-  util.assert_positive_integer(payer_id, "payer_id")
-  util.assert_positive_integer(recipient_id, "recipient_id")
+  if payer_id then util.assert_positive_integer(payer_id, "payer_id") end
+  if recipient_id then util.assert_positive_integer(recipient_id, "recipient_id") end
 
   local bucket = ensure_bucket(state.windows.traded, second)
   bucket.total = bucket.total + amount
   if force_name then
     bucket.by_force[force_name] = (bucket.by_force[force_name] or 0) + amount
   end
-  bucket.by_payer[payer_id] = (bucket.by_payer[payer_id] or 0) + amount
-  bucket.by_recipient[recipient_id] = (bucket.by_recipient[recipient_id] or 0) + amount
+  if payer_id then bucket.by_payer[payer_id] = (bucket.by_payer[payer_id] or 0) + amount end
+  if recipient_id then bucket.by_recipient[recipient_id] = (bucket.by_recipient[recipient_id] or 0) + amount end
+  -- The existing traded window counts orders by buyer, including local deliveries.
+  if seller_force and force_name and seller_force ~= force_name then
+    metrics.record_team_amount(state, "sales", second, seller_force, amount)
+    metrics.record_team_amount(state, "purchases", second, force_name, amount)
+  end
 end
 
 function metrics.record_ubi(state, second, amount, player_id, force_name)
   ensure_state(state)
   util.assert_non_negative_integer(second, "second")
   util.assert_positive_integer(amount, "amount")
-  util.assert_positive_integer(player_id, "player_id")
+  if player_id ~= nil then
+    util.assert_positive_integer(player_id, "player_id")
+  end
 
   local bucket = ensure_bucket(state.windows.ubi, second)
   bucket.total = bucket.total + amount
   if force_name then
     bucket.by_force[force_name] = (bucket.by_force[force_name] or 0) + amount
   end
-  bucket.by_player[player_id] = (bucket.by_player[player_id] or 0) + amount
+  if player_id ~= nil then
+    bucket.by_player[player_id] = (bucket.by_player[player_id] or 0) + amount
+  end
 end
 
 function metrics.sum_window(state, window_name, current_second, window_seconds, force_name)
@@ -152,8 +172,9 @@ end
 
 function metrics.prune(state, current_second, window_seconds)
   ensure_state(state)
-  prune_window(state.windows.traded, current_second, window_seconds or DEFAULT_WINDOW)
-  prune_window(state.windows.ubi, current_second, window_seconds or DEFAULT_WINDOW)
+  for _, window in pairs(state.windows) do
+    prune_window(window, current_second, window_seconds or DEFAULT_WINDOW)
+  end
 end
 
 function metrics.normalize(state)

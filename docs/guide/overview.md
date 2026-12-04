@@ -16,12 +16,14 @@ Factorio Trade Mode adds a lightweight multiplayer economy on top of normal Fact
 
 | Feature | Where It Lives | What It Does |
 | --- | --- | --- |
-| Trade boxes | Relative panel when you open a trade box | Lets you create, pause, resume, or delete one buy order per box |
-| Market browser | Global `Trade Market` window, `Market` tab | Shows all current non-cancelled buy orders with filtering |
+| Trade boxes | Relative panel when you open a trade box | Lets you create, pause, resume, or delete each item's buy order |
+| Sell Chests | Chest panel and Market | Lets teams list goods and get paid when buyers take stock |
+| Sink Chests | Chest inventory | Consumes goods with a suggested price and credits the chest's team |
+| Market browser | Global `Trade Market` window, `Market` tab | Search shops and buy orders, compare prices and find chests on the map |
 | Contracts | Global `Trade Market` window, `Contracts` tab | Lets players post jobs with a reward, assign themselves, and get paid |
 | Economy view | Global `Trade Market` window, `Economy` tab | Shows UBI, throughput, balances, earners, spenders, and income graphs |
 | Admin diagnostics | Slash commands (`/trade_*`) + Market summary diagnostics | Gives admins live reports and economy snapshots without a dedicated admin tab |
-| Inserter stats | Relative panel when you select an inserter | Shows payout stats and lets suppliers set inserter minimum acceptable price |
+| Inserter stats | Side panel when you open an inserter | Shows payout stats and lets suppliers approve an offer below the accepted price |
 | Chart tags | Map view | Shows active trade boxes as map tags when enabled |
 
 ## What "Gold" Means In This Mod

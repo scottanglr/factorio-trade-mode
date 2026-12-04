@@ -6,7 +6,7 @@ This page collects the practical limits and expectations that matter during real
 
 ## Trade Box Rules
 
-- A trade box can only host one current buy order at a time.
+- A trade box can host one current buy order per item type.
 - Only `active` orders settle deliveries.
 - `Paused` orders remain visible but do not process payouts.
 - `Cancelled` orders are removed from the live box slot.
@@ -17,9 +17,9 @@ This page collects the practical limits and expectations that matter during real
 
 - Players only get paid when the mod can attribute the delivery to a real supplier.
 - Manual delivery and automated delivery are both supported.
-- Inserters must have a minimum acceptable unit price configured before they can auto-sell.
-- If an order is below the inserter's minimum, that inserter will not settle new deliveries for that order.
-- In-flight inserter deliveries use a locked pickup price, so buyer price edits apply to future deliveries, not the one already on the arm.
+- Inserters use the first offer from the trade box they face as their minimum price. Offers at or above that price trade automatically.
+- Offers below the minimum pause new deliveries until the supplier clicks **Accept new price** or the buyer raises the price back to the minimum.
+- In-flight inserter deliveries settle at their locked pickup price.
 - If a delivery cannot be attributed safely, the mod refuses to pay blindly.
 - Failed settlements refund or spill the items instead of letting them disappear unpaid.
 
@@ -36,12 +36,12 @@ This page collects the practical limits and expectations that matter during real
 - Trade orders and contracts draw from the same gold balance system.
 - In team play, each force shares one wallet across all members.
 - Cross-force trade is allowed; settlement moves value between those force wallets.
-- Only connected players receive UBI.
+- A team receives UBI while at least one of its players is online.
 - Economy and recent-activity views use rolling 60-second windows.
 
 ## Map Tag Limitation
 
-- Trade-box chart tags are force-wide because Factorio chart tags are force-wide.
+- Teams share the same set of active trade box listings on their maps as they chart each box's location.
 - The mod cannot make chart-tag visibility personal to each player without leaving Factorio's normal chart-tag model.
 
 ## Current Scope Of The Mod

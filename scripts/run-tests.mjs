@@ -10,7 +10,7 @@ const wrapperScript = path.join(__dirname, "run-tests.ps1");
 const gameRoot = process.env.FACTORIO_GAME_ROOT
   ? path.resolve(repoRoot, process.env.FACTORIO_GAME_ROOT)
   : path.join(repoRoot, "factorio-game");
-const untilTick = Number.parseInt(process.env.FACTORIO_TEST_TICKS ?? "700", 10);
+const untilTick = Number.parseInt(process.env.FACTORIO_TEST_TICKS ?? "1200", 10);
 const timeoutMs = Number.parseInt(process.env.FACTORIO_TEST_TIMEOUT_MS ?? "180000", 10);
 
 function assertPositiveInteger(value, label) {

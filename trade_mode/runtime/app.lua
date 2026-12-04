@@ -5,13 +5,18 @@ local contracts = require("trade_mode.core.contracts")
 local economy = require("trade_mode.runtime.economy")
 local entities = require("trade_mode.runtime.entities")
 local gui = require("trade_mode.runtime.gui")
+local inserter_alerts = require("trade_mode.runtime.inserter_alerts")
 local ledger = require("trade_mode.core.ledger")
 local notifications = require("trade_mode.runtime.notifications")
 local orders = require("trade_mode.core.orders")
 local runtime_state = require("trade_mode.runtime.state")
+local shops = require("trade_mode.runtime.shops")
+local shop_gui = require("trade_mode.runtime.shop_gui")
 local trade = require("trade_mode.runtime.trade")
 local util = require("trade_mode.core.util")
 local coverage_ok, coverage = pcall(require, "tests.coverage")
+local has_market_tests, market_tests = pcall(require, "tests.market_chests")
+local has_tracking_tests, tracking_tests = pcall(require, "tests.inserter_tracking")
 if not coverage_ok then coverage = {finish = function() return {available = false} end} end
 
 local app = {}
@@ -22,8 +27,12 @@ end
 
 local function scan_existing_trade_boxes()
   for _, surface in pairs(game.surfaces) do
+    for _, entity in pairs(surface.find_entities_filtered({name = {shops.sell, shops.sink}})) do
+      shops.register(entity)
+    end
     for _, entity in pairs(surface.find_entities_filtered({name = constants.entity_name})) do
-      entities.register_trade_box(entity)
+      local box = entities.register_trade_box(entity)
+      if box then entities.initialize_box_inserter_prices(box) end
     end
   end
 end
@@ -57,14 +66,17 @@ local function handle_built_entity(event)
     return
   end
 
-  if entity.name == constants.entity_name then
+  if entity.name == shops.sell or entity.name == shops.sink then
+    shops.register(entity)
+  elseif entity.name == constants.entity_name then
     local record = entities.register_trade_box(entity)
     if record then
       trade.mark_box_dirty(record.box_id)
     end
   elseif entity.type == "inserter" then
-    entities.register_inserter(entity)
-    trade.mark_nearby_trade_boxes_dirty(entity)
+    local record = entities.register_inserter(entity)
+    local box = record and entities.inserter_trade_context(record)
+    if box then trade.mark_box_dirty(box.box_id) end
   end
 end
 
@@ -127,16 +139,41 @@ local function handle_inserter_reconfigured(event)
 
   local record = entities.register_inserter(entity)
   local previous_pending_box_id = record and record.pending_box_id or nil
+  local previous_budget_box_id = record and record.budget_box_id or nil
 
   -- Release the old box's budget before recalculating the new connections.
   entities.release_inserter_budget(record)
   entities.clear_inserter_pending(record)
+  local box = record and entities.inserter_trade_context(record)
 
   if previous_pending_box_id then
     trade.mark_box_dirty(previous_pending_box_id)
   end
+  if previous_budget_box_id then
+    trade.mark_box_dirty(previous_budget_box_id)
+  end
   trade.mark_trade_boxes_in_inserter_area_dirty(entity)
-  trade.mark_nearby_trade_boxes_dirty(entity)
+  if box then trade.mark_box_dirty(box.box_id) end
+end
+
+local function give_starter_rail_kit(player)
+  local record = runtime_state.runtime().players[player.index]
+  if not record.starter_rail_kit_pending then return end
+  local inventory = player.get_main_inventory()
+  if not inventory then return end
+
+  for _, stack in ipairs(constants.starter_rail_kit) do
+    local remaining = stack.count - inventory.insert(stack)
+    if remaining > 0 then
+      player.physical_surface.spill_item_stack({
+        position = player.physical_position,
+        stack = {name = stack.name, count = remaining},
+        enable_looted = true,
+        force = player.force,
+      })
+    end
+  end
+  record.starter_rail_kit_pending = nil
 end
 
 local function handle_player_created(event)
@@ -144,6 +181,8 @@ local function handle_player_created(event)
   runtime_state.track_player(player)
   runtime_state.ensure_player_wallet(player.index)
   runtime_state.migrate_legacy_player_wallet(player.index)
+  runtime_state.runtime().players[player.index].starter_rail_kit_pending = true
+  give_starter_rail_kit(player)
   gui.refresh_context_panels(player)
 end
 
@@ -152,6 +191,7 @@ local function handle_player_joined(event)
   runtime_state.track_player(player)
   runtime_state.ensure_player_wallet(player.index)
   runtime_state.migrate_legacy_player_wallet(player.index)
+  give_starter_rail_kit(player)
   gui.refresh_context_panels(player)
 end
 
@@ -173,6 +213,7 @@ end
 local function handle_forces_merged(event)
   if event and event.source_name and event.destination and event.destination.valid then
     runtime_state.merge_force_wallets(event.source_name, event.destination.name)
+    entities.refresh_all_tags()
   end
 end
 
@@ -184,14 +225,17 @@ end
 local function handle_gui_opened(event)
   local player = game.players[event.player_index]
   local entity = event.entity
-  if entity and entity.valid and entity.name == constants.entity_name then
+  if entity and entity.valid and entity.name == shops.sell then
+    shop_gui.open(player, shops.register(entity))
+    return
+  elseif entity and entity.valid and entity.name == constants.entity_name then
     entities.register_trade_box(entity)
     gui.show_trade_box_panel(player, entity)
     gui.hide_inserter_panel(player)
   elseif entity and entity.valid and entity.type == "inserter" then
     gui.hide_trade_box_panel(player)
     trade.note_trade_box_context(player.index, nil)
-    gui.show_selected_inserter(player)
+    gui.show_inserter_panel(player, entity)
   else
     gui.hide_trade_box_panel(player)
     gui.hide_inserter_panel(player)
@@ -202,6 +246,7 @@ end
 
 local function handle_gui_closed(event)
   local player = game.players[event.player_index]
+  if event.element and event.element.valid and event.element.name == "trade_shop" then shop_gui.close(player) end
   local main = player and player.valid and player.gui.screen[constants.gui.screen_root] or nil
   if event.gui_type == defines.gui_type.custom and main and main.valid then
     if event.element and event.element.valid then
@@ -314,7 +359,7 @@ local function handle_chunk_charted(event)
     return
   end
 
-  entities.refresh_tags_in_area(event.surface_index, event.force.name, event.area)
+  entities.refresh_tags_in_area(event.surface_index, event.force, event.area)
 end
 
 local function handle_runtime_mod_setting_changed(event)
@@ -327,11 +372,15 @@ end
 
 local tracked_entity_filters = {
   {filter = "name", name = constants.entity_name},
+  {filter = "name", name = shops.sell},
+  {filter = "name", name = shops.sink},
   {filter = "type", type = "inserter"},
 }
 
 local function add_remote_interface()
   remote.add_interface(constants.mod_name, {
+    test_market_chests = has_market_tests and market_tests.step or nil,
+    test_inserter_tracking = has_tracking_tests and tracking_tests.run or nil,
     state_snapshot = function()
       local state = runtime_state.root()
       local balances = {}
@@ -381,7 +430,7 @@ local function add_remote_interface()
           pending_item_name = record.pending_item_name,
           pending_count = record.pending_count,
           pending_unit_price = record.pending_unit_price,
-          min_unit_price = record.min_unit_price,
+          accepted_unit_price = record.accepted_unit_price,
         }
       end
       table.sort(tracked_inserters, function(left, right)
@@ -439,7 +488,7 @@ local function add_remote_interface()
         local record = runtime_state.runtime().trade_boxes[box_id]
         local entity = record and record.entity
         if entity and entity.valid then
-          entities.register_trade_box(entity)
+          entities.initialize_box_inserter_prices(entities.register_trade_box(entity))
         else
           entities.sync_box_filters(box_id)
           entities.refresh_tags_for_box(box_id)
@@ -448,9 +497,9 @@ local function add_remote_interface()
       end
       return created
     end,
-    update_order_price = function(box_unit_number, unit_price)
+    update_order_price = function(box_unit_number, unit_price, item_name)
       local box_id = util.id_key(box_unit_number)
-      local order = orders.get_by_box_id(runtime_state.root().orders, box_id)
+      local order = orders.get_by_box_id(runtime_state.root().orders, box_id, item_name)
       if not order then
         return {
           ok = false,
@@ -487,9 +536,9 @@ local function add_remote_interface()
       end
       return updated
     end,
-    update_order_status = function(box_unit_number, status)
+    update_order_status = function(box_unit_number, status, item_name)
       local box_id = util.id_key(box_unit_number)
-      local order = orders.get_by_box_id(runtime_state.root().orders, box_id)
+      local order = orders.get_by_box_id(runtime_state.root().orders, box_id, item_name)
       if not order then
         return {
           ok = false,
@@ -611,17 +660,50 @@ local function add_remote_interface()
         ok = true,
       }
     end,
-    test_set_inserter_min_price = function(inserter_unit_number, min_unit_price)
+    test_accept_remote_inserter_price = function(player_index, inserter_unit_number)
+      local player = game.get_player(player_index)
       local record = runtime_state.runtime().inserters[util.id_key(inserter_unit_number)]
-      local entity = record and record.entity
-      if not entity or not entity.valid then
-        return {
-          ok = false,
-          error = "entity_not_found",
-        }
-      end
+      if not player or not record or not record.entity.valid then return {ok = false} end
 
-      return entities.set_inserter_min_price(entity, min_unit_price)
+      local inserter = record.entity
+      player.set_controller({type = defines.controllers.remote, position = inserter.position, surface = inserter.surface})
+      player.opened = inserter
+      handle_gui_opened({player_index = player_index, entity = inserter})
+      local panel = player.gui.left[constants.gui.inserter_panel]
+      local button = find_descendant(panel, constants.gui.inserter_accept_price)
+      local ok = player.opened == inserter and button and button.visible and button.enabled
+      if ok then gui.handle_click({player_index = player_index, element = button}) end
+      player.opened = nil
+      player.exit_remote_view()
+      gui.hide_inserter_panel(player)
+      return {ok = ok == true, accepted_unit_price = record.accepted_unit_price}
+    end,
+    test_save_remote_trade_box_order = function(player_index, box_unit_number)
+      local player = game.get_player(player_index)
+      local record = runtime_state.runtime().trade_boxes[util.id_key(box_unit_number)]
+      if not player or not record or not record.entity.valid then return {ok = false} end
+
+      local box = record.entity
+      player.set_controller({type = defines.controllers.remote, position = box.position, surface = box.surface})
+      player.opened = box
+      handle_gui_opened({player_index = player_index, entity = box})
+      local panel = player.gui.left[constants.gui.trade_box_root]
+      local ok = player.opened == box and panel ~= nil
+      if ok then
+        find_descendant(panel, constants.gui.buy_order_item).elem_value = "iron-ore"
+        local price = find_descendant(panel, constants.gui.buy_order_price)
+        local save = find_descendant(panel, constants.gui.buy_order_save)
+        price.text = "7"
+        gui.handle_click({player_index = player_index, element = save})
+        price.text = "8"
+        gui.handle_click({player_index = player_index, element = save})
+      end
+      player.opened = nil
+      player.exit_remote_view()
+      gui.hide_trade_box_panel(player)
+      trade.note_trade_box_context(player_index, nil)
+      local order = orders.get_by_box_id(runtime_state.root().orders, record.box_id)
+      return {ok = ok and order ~= nil, unit_price = order and order.unit_price, buyer_id = order and order.buyer_id}
     end,
     test_handle_fast_transfer = function(box_unit_number, player_index, from_player)
       local record = runtime_state.runtime().trade_boxes[util.id_key(box_unit_number)]
@@ -863,7 +945,7 @@ local function add_remote_interface()
       gui.refresh_main(player)
 
       local economy_tab = find_descendant(frame, constants.gui.economy_tab)
-      local graph_stack = economy_tab and economy_tab.children[2] or nil
+      local graph_stack = find_descendant(economy_tab, "trade_mode_economy_graphs")
       local graph_rows = {}
       if graph_stack and graph_stack.valid then
         for index, child in ipairs(graph_stack.children) do
@@ -907,6 +989,46 @@ local function add_remote_interface()
 
       gui.close_main(player)
       return result
+    end,
+    test_economy_ubi_settings = function(player_index)
+      local player = game.get_player(player_index)
+      local original_admin = player.admin
+      local original_config = runtime_state.root().ubi_config
+      local defaults = runtime_state.ubi_config()
+      player.admin = false
+      gui.open_main(player)
+      local frame = player.gui.screen[constants.gui.screen_root]
+      find_descendant(frame, constants.gui.main_tabs).selected_tab_index = 3
+      gui.refresh_main(player)
+      local hidden_for_non_admin = find_descendant(frame, "trade_mode_ubi_settings") == nil
+      player.admin = true
+      gui.refresh_main(player)
+      local base = find_descendant(frame, "trade_mode_ubi_base")
+      local scale = find_descendant(frame, "trade_mode_ubi_scale")
+      local save = find_descendant(frame, "trade_mode_ubi_save")
+      base.text = "0.25"
+      scale.text = "0.002"
+      gui.refresh_main(player)
+      local draft_preserved = base.valid and base.text == "0.25" and scale.valid and scale.text == "0.002"
+      player.admin = false
+      gui.handle_click({player_index = player_index, element = save})
+      local unauthorized_change_blocked = runtime_state.root().ubi_config == original_config
+      player.admin = true
+      gui.handle_click({player_index = player_index, element = save})
+      local saved = runtime_state.ubi_config()
+      runtime_state.root().ubi_config = original_config
+      player.admin = original_admin
+      gui.close_main(player)
+      return {
+        ok = hidden_for_non_admin and unauthorized_change_blocked and draft_preserved
+          and defaults.base_income == 0 and defaults.income_scale == 0.004
+          and saved.base_income == 0.25 and saved.income_scale == 0.002,
+        hidden_for_non_admin = hidden_for_non_admin,
+        unauthorized_change_blocked = unauthorized_change_blocked,
+        draft_preserved = draft_preserved,
+        defaults = defaults,
+        saved = saved,
+      }
     end,
     test_app_gui_context_switches = function(player_index, box_unit_number, inserter_unit_number)
       local player = game.get_player(player_index)
@@ -1085,13 +1207,13 @@ local function add_remote_interface()
       })
 
       local open_panel = player.gui.relative[constants.gui.inserter_panel]
-      local min_price_field = find_descendant(open_panel, constants.gui.inserter_min_price)
+      local accept_price = find_descendant(open_panel, constants.gui.inserter_accept_price)
       local reset_button = find_descendant(open_panel, constants.gui.inserter_reset_pending)
       local open_state = {
         panel_present = open_panel ~= nil,
         relative_present = player.gui.relative[constants.gui.inserter_panel] ~= nil,
         left_present = player.gui.left[constants.gui.inserter_panel] ~= nil,
-        min_price_field_present = min_price_field ~= nil,
+        accept_price_button_present = accept_price ~= nil,
         reset_button_present = reset_button ~= nil,
         player_opened_matches = player.opened == entity,
       }
@@ -1112,7 +1234,7 @@ local function add_remote_interface()
         ok = open_state.panel_present
           and open_state.relative_present
           and not open_state.left_present
-          and open_state.min_price_field_present
+          and open_state.accept_price_button_present
           and open_state.reset_button_present
           and open_state.player_opened_matches
           and not close_state.panel_present,
@@ -1141,7 +1263,7 @@ function app.register()
   script.on_configuration_changed(function()
     runtime_state.initialize()
     entities.prune_invalid_records()
-    entities.restore_legacy_inserter_budgets()
+    entities.refresh_inserters_on_configuration_change()
     charts_runtime.initialize()
     initialize_force_wallets()
     initialize_players()
@@ -1193,6 +1315,15 @@ function app.register()
   script.on_event(defines.events.on_object_destroyed, handle_object_destroyed)
   script.on_event(defines.events.on_player_rotated_entity, handle_inserter_reconfigured)
   script.on_event(defines.events.on_player_flipped_entity, handle_inserter_reconfigured)
+  script.on_event(defines.events.script_raised_teleported, function(event)
+    local entity = event.entity
+    if not entity or not entity.valid then return end
+    if entity.type == "inserter" then
+      handle_inserter_reconfigured(event)
+    elseif entity.name == constants.entity_name then
+      trade.mark_box_dirty(entity.unit_number)
+    end
+  end, tracked_entity_filters)
   script.on_event(defines.events.on_selected_entity_changed, handle_selected_entity_changed)
   script.on_event(defines.events.on_gui_opened, handle_gui_opened)
   script.on_event(defines.events.on_gui_closed, handle_gui_closed)
@@ -1203,16 +1334,25 @@ function app.register()
   script.on_event(defines.events.on_gui_elem_changed, gui.handle_elem_changed)
   script.on_event(defines.events.on_lua_shortcut, handle_shortcut)
   script.on_event(constants.custom_input_name, handle_custom_input)
+  script.on_event("trade-mode-open-shop", function(event)
+    local player = game.get_player(event.player_index)
+    local entity = player.selected
+    if entity and entity.valid and entity.name == shops.sell then
+      shop_gui.open(player, shops.register(entity))
+    end
+  end)
   script.on_event(defines.events.on_chunk_charted, handle_chunk_charted)
   script.on_event(defines.events.on_runtime_mod_setting_changed, handle_runtime_mod_setting_changed)
   script.on_event(defines.events.on_player_dropped_item_into_entity, trade.handle_player_drop_into_entity)
   script.on_event(defines.events.on_player_fast_transferred, trade.handle_player_fast_transfer)
-  script.on_event(defines.events.on_player_main_inventory_changed, function(event)
+  script.on_event({defines.events.on_player_main_inventory_changed, defines.events.on_player_cursor_stack_changed}, function(event)
     trade.note_inventory_change(event.player_index, event.tick)
   end)
 
   script.on_nth_tick(1, function(event)
+    shops.tick(event.tick)
     trade.process_reconcile_queue(event.tick)
+    if event.tick % constants.ticks.ui_refresh == 0 then inserter_alerts.refresh() end
   end)
   script.on_nth_tick(constants.ticks.second, function(event)
     economy.tick_second(runtime_state.current_second(event.tick))

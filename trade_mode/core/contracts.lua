@@ -70,6 +70,23 @@ function contracts.get_by_id(state, contract_id)
   return get_contract(state, contract_id)
 end
 
+function contracts.delete_contract(state, contract_id, actor_id)
+  local contract = get_contract(state, contract_id)
+  util.assert_positive_integer(actor_id, "actor_id")
+  if not contract then
+    return {ok = false, error = "contract_not_found"}
+  end
+  if contract.creator_id ~= actor_id then
+    return {ok = false, error = "not_contract_creator"}
+  end
+  if contract.status ~= "open" and contract.status ~= "assigned" then
+    return {ok = false, error = "contract_not_active"}
+  end
+
+  state.by_id[contract_id] = nil
+  return {ok = true, contract = contract}
+end
+
 function contracts.assign_self(state, contract_id, player_id, tick, force_name, assignee_wallet_id)
   local contract = get_contract(state, contract_id)
   util.assert_positive_integer(player_id, "player_id")

@@ -29,7 +29,7 @@ script.on_event(defines.events.on_tick,function(event)
     script.raise_script_built{entity=box}
     script.raise_script_built{entity=arm}
     call("create_order",box.unit_number,1501,"iron-ore",10)
-    call("test_set_inserter_min_price",arm.unit_number,1)
+
     call("reconcile_now")
     local source=make("iron-chest",12)
     local sink=make("iron-chest",14)

@@ -2,11 +2,13 @@
 
 Trade-focused multiplayer economy for Factorio 2.1, with or without Space Age:
 
-- Trade boxes that settle buy orders automatically
+- Multi-item Trade Boxes that settle buy orders automatically
+- Multi-item Sell Chests with hand checkout and inserter purchases
+- Sink Chests that consume goods and pay one third of their suggested price by default
 - Global contracts with assign/unassign and creator-authorized payout
 - Team-shared force wallets that still allow cross-team trading
-- Inserter supplier floor-prices plus in-flight price locking to prevent buyer-side mid-delivery price tampering
-- UBI-style money injection tied to recent raw ore throughput
+- Automatic inserter price acceptance at setup, with approval for offers below the accepted minimum and locked prices for deliveries in flight
+- UBI tied to recent raw ore throughput, with a default base rate of zero
 - Admin observability commands for money flow, UBI, orders, and contracts
 - Inserter lifetime payout tracking with player-facing stats
 
@@ -35,7 +37,7 @@ The GitHub release workflow builds each pushed commit into its own folder inside
 ### What this mod adds
 
 - `Trade Box`: a dedicated chest for buy orders and tracked deliveries.
-- Global market panel for active buy orders.
+- Global market panel for buy orders and Sell Chest listings.
 - Global contracts panel for assign/unassign/payout flows.
 - Economy panel showing trade and UBI activity.
 - Optional chart tags for active trade boxes.
@@ -43,8 +45,8 @@ The GitHub release workflow builds each pushed commit into its own folder inside
 ### Basic use
 
 1. Craft and place a `Trade Box`.
-2. Open it and set the requested item plus the price per unit.
-3. Other players can deliver into that box manually or by inserter (inserters need a minimum acceptable price set in the inserter panel).
+2. Open it and set a price for each requested item. Click **Add item** to create another order.
+3. Other players can deliver manually or by inserter. In the inserter panel, **Set filter and accept** selects an item and records the current minimum or maximum price.
 4. The configured buyer pays automatically when the delivery settles.
 
 ### Opening the main panel

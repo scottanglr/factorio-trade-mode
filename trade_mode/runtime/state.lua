@@ -21,7 +21,17 @@ end
 local function ensure_runtime(runtime_state)
   runtime_state.players = runtime_state.players or {}
   runtime_state.trade_boxes = runtime_state.trade_boxes or {}
+  runtime_state.market_chests = runtime_state.market_chests or {}
+  runtime_state.shop_arms = runtime_state.shop_arms or {}
+  runtime_state.sink_remainders = runtime_state.sink_remainders or {}
   runtime_state.inserters = runtime_state.inserters or {}
+  if not runtime_state.pending_inserters then
+    local pending = {}
+    for id, record in pairs(runtime_state.inserters) do
+      if record.pending_box_id and record.pending_item_name then pending[id] = true end
+    end
+    runtime_state.pending_inserters = pending
+  end
   runtime_state.tracked_destructions = runtime_state.tracked_destructions or {}
   runtime_state.manual_insertions = runtime_state.manual_insertions or {}
   runtime_state.dirty_trade_boxes = runtime_state.dirty_trade_boxes or {}
@@ -86,7 +96,13 @@ function state.root()
 end
 
 function state.runtime()
-  return state.root().runtime
+  local runtime = state.root().runtime
+  if not runtime.market_chests or not runtime.pending_inserters then ensure_runtime(runtime) end
+  return runtime
+end
+
+function state.ubi_config()
+  return state.root().ubi_config or constants.ubi
 end
 
 function state.current_second(tick)
@@ -235,6 +251,25 @@ function state.merge_force_wallets(source_force_name, destination_force_name)
   local root = state.root()
   ledger.create_account(root.ledger, source_wallet_id)
   ledger.create_account(root.ledger, destination_wallet_id)
+  local fractions = root.runtime.sink_remainders
+  local combined = (fractions[source_wallet_id] or 0) + (fractions[destination_wallet_id] or 0)
+  local whole = math.floor(combined + 1e-10)
+  fractions[destination_wallet_id], fractions[source_wallet_id] = math.max(0, combined - whole), nil
+  if whole > 0 then
+    ledger.credit(root.ledger, destination_wallet_id, whole, "sink")
+    metrics.record_team_amount(root.metrics, "sink", state.current_second(), destination_force_name, whole)
+  end
+  -- Production statistics combine on merge. Start the next delta at the merged counter.
+  state.ubi_state(destination_force_name).last_graph_ore = nil
+  for _, window in pairs(metrics.normalize(root.metrics).windows) do
+    for _, bucket in pairs(window) do
+      local amounts = bucket.by_force
+      if amounts[source_force_name] then
+        amounts[destination_force_name] = (amounts[destination_force_name] or 0) + amounts[source_force_name]
+        amounts[source_force_name] = nil
+      end
+    end
+  end
   for _, order in pairs(root.orders.by_id) do
     if order.buyer_wallet_id == source_wallet_id then order.buyer_wallet_id = destination_wallet_id end
     if order.force_name == source_force_name then order.force_name = destination_force_name end
@@ -282,30 +317,13 @@ function state.force_wallet_rows(force_name, limit)
     return rows
   end
 
-  local seen_wallet_ids = {}
-
-  local function append_wallet_row(wallet_id)
-    if wallet_id == nil or seen_wallet_ids[wallet_id] then
-      return
-    end
-    seen_wallet_ids[wallet_id] = true
-    rows[#rows + 1] = {
-      account_id = wallet_id,
-      balance = ledger.get_balance(state.root().ledger, wallet_id),
-    }
-  end
-
+  local ledger_state = state.root().ledger
   for _, force in pairs(game.forces) do
-    if not is_reserved_force(force.name) and (not force_name or force.name == force_name) then
-      local wallet_id = state.ensure_force_wallet(force.name)
-      if wallet_id ~= nil then
-        append_wallet_row(wallet_id)
-      else
-        for _, player in pairs(game.players) do
-          if player.valid and player.force and player.force.valid and player.force.name == force.name then
-            append_wallet_row(state.wallet_id_for_player(player.index))
-          end
-        end
+    local wallet_id = force_wallet_id(force.name)
+    if wallet_id and (not force_name or force.name == force_name) then
+      local balance = ledger.get_balance(ledger_state, wallet_id)
+      if force_name or #force.players > 0 or balance > 0 then
+        rows[#rows + 1] = {account_id = wallet_id, balance = balance}
       end
     end
   end

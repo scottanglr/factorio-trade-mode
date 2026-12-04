@@ -4,12 +4,14 @@
 
 This is the fastest way to get from a fresh game to your first working trade loop.
 
+New players start with 300 rails, one locomotive, five cargo wagons, and two train stops in their inventory.
+
 ## 1. Craft A Trade Box
 
 The `Trade Box` recipe is available from the start and uses:
 
-- `1x Steel Chest`
-- `2x Electronic Circuit`
+- `8x Iron Plate`
+- `8x Copper Plate`
 
 ## 2. Place And Open The Box
 
@@ -21,7 +23,7 @@ The `Trade Box` recipe is available from the start and uses:
 
 1. Pick the item you want.
 2. Enter a positive whole-number price.
-3. Optionally click `Use suggested` to fill a baseline price.
+3. The price starts at the suggested value when available. Click `Use suggested` to restore it after editing.
 4. Click `Save order`.
 
 Once saved, the box becomes a live buyer for that item.
@@ -36,16 +38,13 @@ You can open the main window through either of these entry points:
 
 The main window contains:
 
-- `Market` for browsing buy orders.
+- `Market` for browsing buy orders and Sell Chest listings.
 - `Contracts` for player jobs.
 - `Economy` for money flow and UBI.
 
 ## 5. Fund Your Spending
 
-Orders only settle if the buyer can afford them. In practice, money enters the system from two places:
-
-- `UBI`, which is paid out to connected players.
-- Other players paying you through deliveries or contracts.
+Orders settle when the buyer can afford them. Mine ore to contribute to UBI, or deposit items into a **Sink Chest** to earn a third of their suggested price by default. You can also earn gold from other teams by filling buy orders, selling stock, or completing contracts.
 
 ## 6. Try A First Delivery
 
@@ -65,6 +64,6 @@ Orders only settle if the buyer can afford them. In practice, money enters the s
 
 - Open the `Market` tab and confirm your listing appears.
 - Open the `Economy` tab and confirm the game is generating UBI.
-- Select a delivery inserter to see whether it is accumulating payout stats.
+- Open a delivery inserter to check its payout stats and approve a lower offer when prompted.
 
 [Back to Guide Contents](README.md)

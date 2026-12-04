@@ -1,4 +1,6 @@
 if mods["space-age"] then
   local containers = data.raw.container
-  containers["trade-box"].surface_conditions = table.deepcopy(containers["steel-chest"].surface_conditions)
+  for _, name in ipairs({"trade-box", "trade-sell-chest", "trade-sink-chest"}) do
+    containers[name].surface_conditions = table.deepcopy(containers["steel-chest"].surface_conditions)
+  end
 end

@@ -150,7 +150,7 @@ local function create_container(name, position)
   return entity
 end
 
-local function create_burner_inserter(position, direction, owner_player_index, min_unit_price)
+local function create_burner_inserter(position, direction, owner_player_index)
   local entity = surface().create_entity({
     name = "burner-inserter",
     position = position,
@@ -167,14 +167,10 @@ local function create_burner_inserter(position, direction, owner_player_index, m
   if owner_player_index ~= nil then
     bind_result = remote_call("test_set_inserter_owner", entity.unit_number, owner_player_index)
   end
-  local min_result = nil
-  if min_unit_price ~= nil then
-    min_result = remote_call("test_set_inserter_min_price", entity.unit_number, min_unit_price)
-  end
-  return entity, bind_result, min_result
+  return entity, bind_result
 end
 
-local function create_powered_bulk_inserter(position, direction, owner_player_index, min_unit_price)
+local function create_powered_bulk_inserter(position, direction, owner_player_index)
   player_force().bulk_inserter_capacity_bonus = math.max(player_force().bulk_inserter_capacity_bonus or 0, 4)
 
   local pole = surface().create_entity({
@@ -205,11 +201,7 @@ local function create_powered_bulk_inserter(position, direction, owner_player_in
   })
   raise_built(entity)
   local bind_result = remote_call("test_set_inserter_owner", entity.unit_number, owner_player_index)
-  local min_result = nil
-  if min_unit_price ~= nil then
-    min_result = remote_call("test_set_inserter_min_price", entity.unit_number, min_unit_price)
-  end
-  return entity, bind_result, min_result, pole, interface
+  return entity, bind_result, pole, interface
 end
 
 local function count_ground_items(area, item_name)
@@ -316,7 +308,7 @@ local function run_app_gui_context_case()
 
   local box = create_trade_box({370, 0})
   remote_call("create_order", box.unit_number, 68, "iron-ore", 10)
-  local inserter = create_burner_inserter({369, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter = create_burner_inserter({369, 0}, defines.direction.west, synthetic_seller_id)
   local result = remote_call("test_app_gui_context_switches", 1, box.unit_number, inserter.unit_number)
 
   add_result(
@@ -337,6 +329,16 @@ local function run_app_gui_context_case()
       "Exercise both custom GUI-closed branches: descendant close and nil-element close.",
     },
     result
+  )
+
+  local remote_box = create_trade_box({372, 2})
+  local saved = remote_call("test_save_remote_trade_box_order", 1, remote_box.unit_number)
+  add_result(
+    "Remote trade box creates and edits orders",
+    saved.ok and saved.unit_price == 8 and saved.buyer_id == 1,
+    "A player can create a buy order and change its price from remote view.",
+    {"Open the box remotely, save an order, and change its price."},
+    saved
   )
 end
 
@@ -477,7 +479,7 @@ local function setup_automated_trade_case(case_name, area_origin_x, buyer_id, bu
 
   local source = create_container("steel-chest", {area_origin_x, 0})
   local box = create_trade_box({area_origin_x + 2, 0})
-  local inserter, bind_result, min_result = create_burner_inserter({area_origin_x + 1, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter, bind_result = create_burner_inserter({area_origin_x + 1, 0}, defines.direction.west, synthetic_seller_id)
   source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = expected_box_count})
   local box_id = util.id_key(box.unit_number)
   local created = remote_call("create_order", box.unit_number, buyer_id, "iron-ore", 10)
@@ -495,8 +497,6 @@ local function setup_automated_trade_case(case_name, area_origin_x, buyer_id, bu
     created_box_id = created.order and created.order.box_id or "missing",
     owner_bind_ok = bind_result.ok,
     owner_bind_error = bind_result.error,
-    min_price_set_ok = min_result and min_result.ok or false,
-    min_price_set_error = min_result and min_result.error or "missing",
   }
 end
 
@@ -546,8 +546,6 @@ local function check_automated_trade_case()
       created_box_id = checkpoint.created_box_id,
       owner_bind_ok = checkpoint.owner_bind_ok,
       owner_bind_error = checkpoint.owner_bind_error,
-      min_price_set_ok = checkpoint.min_price_set_ok,
-      min_price_set_error = checkpoint.min_price_set_error,
       tracked_trade_boxes = after.tracked_trade_boxes,
       tracked_inserters = after.tracked_inserters,
       order_found = live_order ~= nil,
@@ -616,8 +614,6 @@ local function check_insufficient_funds_case()
       created_box_id = checkpoint.created_box_id,
       owner_bind_ok = checkpoint.owner_bind_ok,
       owner_bind_error = checkpoint.owner_bind_error,
-      min_price_set_ok = checkpoint.min_price_set_ok,
-      min_price_set_error = checkpoint.min_price_set_error,
       tracked_trade_boxes = after.tracked_trade_boxes,
       tracked_inserters = after.tracked_inserters,
       order_found = live_order ~= nil,
@@ -638,7 +634,7 @@ local function setup_automated_overflow_case()
 
   local source = create_container("steel-chest", {36, 0})
   local box = create_trade_box({38, 0})
-  local inserter, bind_result, min_result = create_burner_inserter({37, 0}, defines.direction.west, synthetic_inserter_overflow_seller_id, 1)
+  local inserter, bind_result = create_burner_inserter({37, 0}, defines.direction.west, synthetic_inserter_overflow_seller_id)
   source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 3})
   local box_id = util.id_key(box.unit_number)
   local created = remote_call("create_order", box.unit_number, 24, "iron-ore", 10)
@@ -654,8 +650,6 @@ local function setup_automated_overflow_case()
     created_ok = created.ok,
     owner_bind_ok = bind_result.ok,
     owner_bind_error = bind_result.error,
-    min_price_set_ok = min_result and min_result.ok or false,
-    min_price_set_error = min_result and min_result.error or "missing",
   }
 end
 
@@ -706,8 +700,6 @@ local function check_automated_overflow_case()
       created_ok = checkpoint.created_ok,
       owner_bind_ok = checkpoint.owner_bind_ok,
       owner_bind_error = checkpoint.owner_bind_error,
-      min_price_set_ok = checkpoint.min_price_set_ok,
-      min_price_set_error = checkpoint.min_price_set_error,
       order_found = live_order ~= nil,
       order_total_traded = live_order and live_order.total_traded or 0,
       order_total_units_traded = live_order and live_order.total_units_traded or 0,
@@ -936,7 +928,7 @@ local function run_player_force_individual_wallet_case()
   )
 end
 
-local function setup_price_lock_and_floor_case()
+local function setup_price_lock_and_approval_case()
   clear_area({{68, -4}, {78, 4}})
 
   remote_call("credit_player", 33, 100)
@@ -945,7 +937,7 @@ local function setup_price_lock_and_floor_case()
 
   local source = create_container("steel-chest", {68, 0})
   local box = create_trade_box({70, 0})
-  local inserter, bind_result, min_result = create_burner_inserter({69, 0}, defines.direction.west, synthetic_seller_id, 9)
+  local inserter, bind_result = create_burner_inserter({69, 0}, defines.direction.west, synthetic_seller_id)
   source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 2})
   local created = remote_call("create_order", box.unit_number, 33, "iron-ore", 10)
 
@@ -960,22 +952,21 @@ local function setup_price_lock_and_floor_case()
     created_ok = created.ok,
     owner_bind_ok = bind_result.ok,
     owner_bind_error = bind_result.error,
-    min_price_set_ok = min_result and min_result.ok or false,
-    min_price_set_error = min_result and min_result.error or "missing",
     first_price_update_ok = false,
     second_price_update_ok = false,
   }
 end
 
-local function finish_price_lock_and_floor_case(ok, details)
+local function finish_price_lock_and_approval_case(ok, details)
   add_result(
-    "Scenario K: Inserter price lock and supplier floor-price enforcement",
+    "Scenario K: Inserter price lock and offer approval",
     ok,
-    "An in-flight inserter delivery settles at its locked pickup price, then a lowered order below the inserter minimum is blocked with no extra payout.",
+    "The inserter keeps its locked pickup price and accepts later offers at or above its original minimum.",
     {
-      "Create a burner inserter owned by seller 1 with minimum acceptable price 9.",
+      "Create a burner inserter owned by seller 1.",
       "Create a 1 x iron-ore @ 10 order with two ore waiting, wait for the inserter to hold the first stack, then lower order price to 1 before drop.",
-      "After the first settlement, lower order price to 8 and verify the waiting extra ore still does not settle below the inserter minimum.",
+      "Verify that the second ore waits while the offer is below 10, then sells when the offer rises to 12.",
+      "Lower the offer to 11 and verify that a third ore sells without approval.",
     },
     details
   )
@@ -983,7 +974,7 @@ local function finish_price_lock_and_floor_case(ok, details)
   ensure_state().price_lock_case_done = true
 end
 
-local function check_price_lock_and_floor_case()
+local function check_price_lock_and_approval_case()
   local checkpoint = ensure_state().checkpoints["scenario_k"]
   if not checkpoint then
     return
@@ -1002,13 +993,11 @@ local function check_price_lock_and_floor_case()
     end
 
     if game.tick > checkpoint.started_tick + 240 then
-      finish_price_lock_and_floor_case(false, {
+      finish_price_lock_and_approval_case(false, {
         reason = "inserter_never_held_stack",
         created_ok = checkpoint.created_ok,
         owner_bind_ok = checkpoint.owner_bind_ok,
         owner_bind_error = checkpoint.owner_bind_error,
-        min_price_set_ok = checkpoint.min_price_set_ok,
-        min_price_set_error = checkpoint.min_price_set_error,
       })
     end
     return
@@ -1020,17 +1009,13 @@ local function check_price_lock_and_floor_case()
     local live_order = find_order_row(after.orders, checkpoint.box_id)
     if live_order and live_order.total_units_traded >= 1 then
       checkpoint.seller_after_first = seller_after
-      checkpoint.first_order_total_traded = live_order.total_traded or 0
-      checkpoint.first_order_units = live_order.total_units_traded or 0
-      local updated = remote_call("update_order_price", checkpoint.box.unit_number, 8)
-      checkpoint.second_price_update_ok = updated and updated.ok == true
-      checkpoint.stage = "wait_floor_block"
-      checkpoint.second_due_tick = game.tick + 240
+      checkpoint.stage = "wait_price_approval"
+      checkpoint.second_due_tick = game.tick + 60
       return
     end
 
     if checkpoint.first_due_tick and game.tick > checkpoint.first_due_tick then
-      finish_price_lock_and_floor_case(false, {
+      finish_price_lock_and_approval_case(false, {
         reason = "first_delivery_did_not_settle",
         created_ok = checkpoint.created_ok,
         first_price_update_ok = checkpoint.first_price_update_ok,
@@ -1040,38 +1025,64 @@ local function check_price_lock_and_floor_case()
     return
   end
 
-  if checkpoint.stage == "wait_floor_block" and checkpoint.second_due_tick and game.tick >= checkpoint.second_due_tick then
+  if checkpoint.stage == "wait_price_approval" and checkpoint.second_due_tick and game.tick >= checkpoint.second_due_tick then
+    local order = find_order_row(snapshot().orders, checkpoint.box_id)
+    checkpoint.lower_offer_blocked = checkpoint.inserter.disabled_by_script and order and order.total_units_traded == 1
+    checkpoint.second_price_update_ok = remote_call("update_order_price", checkpoint.box.unit_number, 12).ok
+    checkpoint.stage = "wait_higher_offer"
+    checkpoint.second_due_tick = game.tick + 120
+    return
+  end
+
+  if checkpoint.stage == "wait_higher_offer" then
+    local order = find_order_row(snapshot().orders, checkpoint.box_id)
+    if order and order.total_units_traded == 2 then
+      checkpoint.higher_offer_paid = order.total_traded == 22
+      checkpoint.third_price_update_ok = remote_call("update_order_price", checkpoint.box.unit_number, 11).ok
+      checkpoint.source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
+      checkpoint.stage = "wait_above_minimum"
+      checkpoint.second_due_tick = game.tick + 120
+    elseif game.tick >= checkpoint.second_due_tick then
+      finish_price_lock_and_approval_case(false, {reason = "higher_offer_did_not_settle"})
+    end
+    return
+  end
+
+  if checkpoint.stage == "wait_above_minimum" then
     local after = snapshot()
+    local live_order = find_order_row(after.orders, checkpoint.box_id)
+    if (not live_order or live_order.total_units_traded < 3) and game.tick < checkpoint.second_due_tick then return end
     local seller_after = after.balances[tostring(synthetic_seller_id)] or 0
     local buyer_after = after.balances["33"] or 0
     local box_count = checkpoint.box.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
     local source_count = checkpoint.source.get_inventory(defines.inventory.chest).get_item_count("iron-ore")
     local held_count = checkpoint.inserter.held_stack.valid_for_read and checkpoint.inserter.held_stack.count or 0
-    local live_order = find_order_row(after.orders, checkpoint.box_id)
-
     local first_delta = (checkpoint.seller_after_first or checkpoint.seller_before) - checkpoint.seller_before
     local final_delta = seller_after - checkpoint.seller_before
     local ok =
       checkpoint.created_ok
       and checkpoint.owner_bind_ok
-      and checkpoint.min_price_set_ok
       and checkpoint.first_price_update_ok
       and checkpoint.second_price_update_ok
+      and checkpoint.third_price_update_ok
+      and checkpoint.lower_offer_blocked
+      and checkpoint.higher_offer_paid
       and first_delta == 10
-      and final_delta == 10
-      and buyer_after == 90
-      and box_count == 1
-      and (source_count + held_count) == 1
-      and (live_order and live_order.total_traded == 10 and live_order.total_units_traded == 1 or false)
+      and final_delta == 33
+      and buyer_after == 67
+      and box_count == 3
+      and source_count == 0 and held_count == 0
+      and (live_order and live_order.total_traded == 33 and live_order.total_units_traded == 3 or false)
 
-    finish_price_lock_and_floor_case(ok, {
+    finish_price_lock_and_approval_case(ok, {
       created_ok = checkpoint.created_ok,
       owner_bind_ok = checkpoint.owner_bind_ok,
       owner_bind_error = checkpoint.owner_bind_error,
-      min_price_set_ok = checkpoint.min_price_set_ok,
-      min_price_set_error = checkpoint.min_price_set_error,
       first_price_update_ok = checkpoint.first_price_update_ok,
       second_price_update_ok = checkpoint.second_price_update_ok,
+      third_price_update_ok = checkpoint.third_price_update_ok,
+      lower_offer_blocked = checkpoint.lower_offer_blocked,
+      higher_offer_paid = checkpoint.higher_offer_paid,
       seller_before = checkpoint.seller_before,
       seller_after_first = checkpoint.seller_after_first,
       seller_after = seller_after,
@@ -1190,7 +1201,7 @@ local function setup_event_active_watch_pause_case()
   remote_call("credit_player", 43, 100)
   local source = create_container("steel-chest", {120, 0})
   local box = create_trade_box({122, 0})
-  local inserter = create_burner_inserter({121, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter = create_burner_inserter({121, 0}, defines.direction.west, synthetic_seller_id)
   local created = remote_call("create_order", box.unit_number, 43, "iron-ore", 10)
   reset_reconcile_stats(false)
   ensure_state().checkpoints["event_watch_pause"] = {
@@ -1255,7 +1266,7 @@ end
 local function setup_event_credit_budget_case()
   clear_area({{130, -4}, {140, 4}})
   local box = create_trade_box({134, 0})
-  local inserter = create_burner_inserter({133, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter = create_burner_inserter({133, 0}, defines.direction.west, synthetic_seller_id)
   local created = remote_call("create_order", box.unit_number, 44, "iron-ore", 10)
   reset_reconcile_stats(false)
   ensure_state().checkpoints["event_credit_budget"] = {
@@ -1313,7 +1324,7 @@ end
 local function setup_event_cancel_releases_budget_case()
   clear_area({{152, -4}, {162, 4}})
   local box = create_trade_box({156, 0})
-  local inserter = create_burner_inserter({155, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter = create_burner_inserter({155, 0}, defines.direction.west, synthetic_seller_id)
   local created = remote_call("create_order", box.unit_number, 46, "iron-ore", 10)
   ensure_state().checkpoints["event_cancel_release"] = {
     stage = "wait_disabled",
@@ -1370,10 +1381,10 @@ end
 local function setup_event_destroy_releases_budget_case()
   clear_area({{164, -4}, {174, 4}})
   local box = create_trade_box({168, 0})
-  local inserter = create_burner_inserter({167, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter = create_burner_inserter({167, 0}, defines.direction.west, synthetic_seller_id)
   local created = remote_call("create_order", box.unit_number, 47, "iron-ore", 10)
   local silent_box = create_trade_box({172, 0})
-  local silent_arm = create_burner_inserter({171, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local silent_arm = create_burner_inserter({171, 0}, defines.direction.west, synthetic_seller_id)
   silent_arm.inserter_stack_size_override = 1
   local silent_order = remote_call("create_order", silent_box.unit_number, 47, "iron-ore", 10)
   local paused = remote_call("update_order_status", silent_box.unit_number, "paused")
@@ -1696,7 +1707,7 @@ local function setup_event_price_update_budget_case()
   clear_area({{206, -4}, {216, 4}})
   remote_call("credit_player", 51, 5)
   local box = create_trade_box({210, 0})
-  local inserter = create_burner_inserter({209, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter = create_burner_inserter({209, 0}, defines.direction.west, synthetic_seller_id)
   local created = remote_call("create_order", box.unit_number, 51, "iron-ore", 10)
   reset_reconcile_stats(false)
   ensure_state().checkpoints["event_price_budget"] = {
@@ -1721,6 +1732,14 @@ local function check_event_price_update_budget_case()
     reset_reconcile_stats(false)
     local updated = remote_call("update_order_price", checkpoint.box.unit_number, 5)
     checkpoint.updated_ok = updated.ok
+    checkpoint.stage = "wait_for_approval"
+    checkpoint.due_tick = game.tick + 5
+    return
+  end
+
+  if checkpoint.stage == "wait_for_approval" then
+    checkpoint.disabled_until_approved = checkpoint.inserter.disabled_by_script
+    checkpoint.approval = remote_call("test_accept_remote_inserter_price", 1, checkpoint.inserter.unit_number)
     checkpoint.stage = "wait_enabled"
     checkpoint.due_tick = game.tick + 5
     return
@@ -1729,25 +1748,30 @@ local function check_event_price_update_budget_case()
   local stats = reconcile_stats()
   local processed = processed_count_for_box(stats, checkpoint.box_id)
   add_result(
-    "Event queue: price updates wake inserter budgets",
+    "Remote inserter approval wakes the inserter budget",
     checkpoint.created_ok
       and checkpoint.updated_ok
       and checkpoint.disabled_before_update == true
       and checkpoint.stack_before_update == 0
+      and checkpoint.disabled_until_approved
+      and checkpoint.approval.ok
+      and checkpoint.approval.accepted_unit_price == 5
       and checkpoint.inserter.disabled_by_script == false
       and checkpoint.inserter.inserter_stack_size_override == 1
       and processed >= 1,
-    "Lowering an order price to an affordable value should dirty that box and re-enable the nearby inserter budget without a global sweep.",
+    "The inserter waits for approval even after the price becomes affordable, then resumes after the player approves it from remote view.",
     {
       "Create an order that is initially unaffordable for the buyer.",
       "Wait for the budget pass to disable the nearby inserter.",
-      "Lower the unit price to an affordable value and verify the inserter re-enables.",
+      "Lower the price and verify it stays paused until the new price is accepted from remote view.",
     },
     {
       created_ok = checkpoint.created_ok,
       updated_ok = checkpoint.updated_ok,
       disabled_before_update = checkpoint.disabled_before_update,
       stack_before_update = checkpoint.stack_before_update,
+      disabled_until_approved = checkpoint.disabled_until_approved,
+      approval = checkpoint.approval,
       disabled_after_update = checkpoint.inserter.disabled_by_script,
       stack_after_update = checkpoint.inserter.inserter_stack_size_override,
       processed = processed,
@@ -1761,7 +1785,7 @@ end
 local function setup_event_rotate_reconfigure_case()
   clear_area({{218, -4}, {228, 4}})
   local box = create_trade_box({222, 0})
-  local inserter = create_burner_inserter({221, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter = create_burner_inserter({221, 0}, defines.direction.west, synthetic_seller_id)
   inserter.inserter_stack_size_override = 1
   local unrelated = create_burner_inserter({225, 2}, defines.direction.north)
   unrelated.inserter_stack_size_override = 1
@@ -1852,7 +1876,7 @@ local function setup_bulk_full_stack_case()
 
   local source = create_container("steel-chest", {230, 0})
   local box = create_trade_box({232, 0})
-  local inserter, bind_result, min_result = create_powered_bulk_inserter({231, 0}, defines.direction.west, synthetic_bulk_full_seller_id, 1)
+  local inserter, bind_result = create_powered_bulk_inserter({231, 0}, defines.direction.west, synthetic_bulk_full_seller_id)
   source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 5})
   local created = remote_call("create_order", box.unit_number, 53, "iron-ore", 10)
 
@@ -1867,7 +1891,6 @@ local function setup_bulk_full_stack_case()
     inserter = inserter,
     created_ok = created.ok,
     owner_bind_ok = bind_result.ok,
-    min_price_set_ok = min_result and min_result.ok or false,
   }
 end
 
@@ -1906,7 +1929,6 @@ local function check_bulk_full_stack_case()
         reason = "bulk_inserter_never_held_stack",
         created_ok = checkpoint.created_ok,
         owner_bind_ok = checkpoint.owner_bind_ok,
-        min_price_set_ok = checkpoint.min_price_set_ok,
       })
     end
     return
@@ -1925,7 +1947,6 @@ local function check_bulk_full_stack_case()
   finish_bulk_full_stack_case(
     checkpoint.created_ok
       and checkpoint.owner_bind_ok
-      and checkpoint.min_price_set_ok
       and (checkpoint.observed_held_count or 0) > 1
       and seller_after - checkpoint.seller_before == 50
       and buyer_after == 50
@@ -1935,7 +1956,6 @@ local function check_bulk_full_stack_case()
     {
       created_ok = checkpoint.created_ok,
       owner_bind_ok = checkpoint.owner_bind_ok,
-      min_price_set_ok = checkpoint.min_price_set_ok,
       observed_held_count = checkpoint.observed_held_count or 0,
       seller_before = checkpoint.seller_before,
       seller_after = seller_after,
@@ -1956,7 +1976,7 @@ local function setup_bulk_partial_stack_case()
 
   local source = create_container("steel-chest", {244, 0})
   local box = create_trade_box({246, 0})
-  local inserter, bind_result, min_result = create_powered_bulk_inserter({245, 0}, defines.direction.west, synthetic_bulk_partial_seller_id, 1)
+  local inserter, bind_result = create_powered_bulk_inserter({245, 0}, defines.direction.west, synthetic_bulk_partial_seller_id)
   source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 5})
   local created = remote_call("create_order", box.unit_number, 54, "iron-ore", 10)
 
@@ -1971,7 +1991,6 @@ local function setup_bulk_partial_stack_case()
     inserter = inserter,
     created_ok = created.ok,
     owner_bind_ok = bind_result.ok,
-    min_price_set_ok = min_result and min_result.ok or false,
   }
 end
 
@@ -2010,7 +2029,6 @@ local function check_bulk_partial_stack_case()
         reason = "bulk_inserter_never_held_stack",
         created_ok = checkpoint.created_ok,
         owner_bind_ok = checkpoint.owner_bind_ok,
-        min_price_set_ok = checkpoint.min_price_set_ok,
       })
     end
     return
@@ -2029,7 +2047,6 @@ local function check_bulk_partial_stack_case()
   finish_bulk_partial_stack_case(
     checkpoint.created_ok
       and checkpoint.owner_bind_ok
-      and checkpoint.min_price_set_ok
       and checkpoint.observed_held_count == 2
       and seller_after - checkpoint.seller_before == 20
       and buyer_after == 0
@@ -2039,7 +2056,6 @@ local function check_bulk_partial_stack_case()
     {
       created_ok = checkpoint.created_ok,
       owner_bind_ok = checkpoint.owner_bind_ok,
-      min_price_set_ok = checkpoint.min_price_set_ok,
       observed_held_count = checkpoint.observed_held_count or 0,
       seller_before = checkpoint.seller_before,
       seller_after = seller_after,
@@ -2188,7 +2204,7 @@ local function run_nearby_owned_inserter_no_claim_case()
   create_container("steel-chest", {288, 0})
   local box = create_trade_box({292, 0})
   local box_id = util.id_key(box.unit_number)
-  local inserter, bind_result, min_result = create_burner_inserter({291, 0}, defines.direction.west, 57, 1)
+  local inserter, bind_result = create_burner_inserter({291, 0}, defines.direction.west, 57)
   local created = remote_call("create_order", box.unit_number, 62, "iron-ore", 10)
   box.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
   remote_call("reconcile_now")
@@ -2206,7 +2222,6 @@ local function run_nearby_owned_inserter_no_claim_case()
     "Automation attribution: a nearby owned inserter does not claim unattributed manual items",
     created.ok
       and bind_result.ok
-      and (min_result and min_result.ok or false)
       and seller_after == seller_before
       and buyer_after == 10
       and box_count == 0
@@ -2222,7 +2237,6 @@ local function run_nearby_owned_inserter_no_claim_case()
     {
       created_ok = created.ok,
       owner_bind_ok = bind_result.ok,
-      min_price_set_ok = min_result and min_result.ok or false,
       seller_before = seller_before,
       seller_after = seller_after,
       buyer_after = buyer_after,
@@ -2241,7 +2255,7 @@ local function setup_unowned_inserter_refund_case()
 
   local source = create_container("steel-chest", {300, 0})
   local box = create_trade_box({302, 0})
-  local inserter, bind_result = create_burner_inserter({301, 0}, defines.direction.west, nil, nil)
+  local inserter, bind_result = create_burner_inserter({301, 0}, defines.direction.west, nil)
   source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 1})
   local created = remote_call("create_order", box.unit_number, 63, "iron-ore", 10)
 
@@ -2362,7 +2376,7 @@ local function setup_team_wallet_credit_budget_case()
   remote_call("test_set_player_force", 65, "team-c")
 
   local box = create_trade_box({334, 0})
-  local inserter = create_burner_inserter({333, 0}, defines.direction.west, synthetic_seller_id, 1)
+  local inserter = create_burner_inserter({333, 0}, defines.direction.west, synthetic_seller_id)
   local created = remote_call("create_order", box.unit_number, 64, "iron-ore", 10)
   reset_reconcile_stats(false)
   ensure_state().checkpoints["event_team_wallet_budget"] = {
@@ -2430,7 +2444,7 @@ local function setup_bulk_locked_price_case()
 
   local source = create_container("steel-chest", {342, 0})
   local box = create_trade_box({344, 0})
-  local inserter, bind_result, min_result = create_powered_bulk_inserter({343, 0}, defines.direction.west, 58, 1)
+  local inserter, bind_result = create_powered_bulk_inserter({343, 0}, defines.direction.west, 58)
   source.get_inventory(defines.inventory.chest).insert({name = "iron-ore", count = 5})
   local created = remote_call("create_order", box.unit_number, 66, "iron-ore", 10)
 
@@ -2445,7 +2459,6 @@ local function setup_bulk_locked_price_case()
     inserter = inserter,
     created_ok = created.ok,
     owner_bind_ok = bind_result.ok,
-    min_price_set_ok = min_result and min_result.ok or false,
   }
 end
 
@@ -2489,7 +2502,6 @@ local function check_bulk_locked_price_case()
         reason = "bulk_inserter_never_held_stack",
         created_ok = checkpoint.created_ok,
         owner_bind_ok = checkpoint.owner_bind_ok,
-        min_price_set_ok = checkpoint.min_price_set_ok,
       })
     end
     return
@@ -2506,7 +2518,6 @@ local function check_bulk_locked_price_case()
   finish_bulk_locked_price_case(
     checkpoint.created_ok
       and checkpoint.owner_bind_ok
-      and checkpoint.min_price_set_ok
       and checkpoint.price_update_ok
       and (checkpoint.observed_held_count or 0) > 1
       and seller_after - checkpoint.seller_before == 50
@@ -2515,7 +2526,6 @@ local function check_bulk_locked_price_case()
     {
       created_ok = checkpoint.created_ok,
       owner_bind_ok = checkpoint.owner_bind_ok,
-      min_price_set_ok = checkpoint.min_price_set_ok,
       price_update_ok = checkpoint.price_update_ok,
       observed_held_count = checkpoint.observed_held_count or 0,
       seller_before = checkpoint.seller_before,
@@ -2636,7 +2646,7 @@ script.on_event(defines.events.on_tick, function(event)
   check_automated_trade_case()
   check_insufficient_funds_case()
   check_automated_overflow_case()
-  check_price_lock_and_floor_case()
+  check_price_lock_and_approval_case()
   check_event_idle_boxes_case()
   check_event_order_queue_case()
   check_event_active_watch_pause_case()
@@ -2695,7 +2705,7 @@ script.on_event(defines.events.on_tick, function(event)
     not test_state.checkpoints["scenario_c"] and
     not test_state.checkpoints["scenario_g"]
   then
-    setup_price_lock_and_floor_case()
+    setup_price_lock_and_approval_case()
     setup_bulk_full_stack_case()
     setup_bulk_partial_stack_case()
     test_state.price_lock_case_started = true
@@ -2782,6 +2792,17 @@ script.on_event(defines.events.on_tick, function(event)
     run_app_force_events_case()
     run_app_gui_context_case()
     run_app_chart_tag_event_case()
+    local player = game.get_player(1)
+    local inventory = player.get_main_inventory()
+    local kit = {}
+    local complete = true
+    for _, stack in ipairs(constants.starter_rail_kit) do
+      kit[stack.name] = inventory.get_item_count(stack.name)
+      complete = complete and kit[stack.name] == stack.count
+    end
+    add_result("New player receives one rail kit", complete, "The kit is present after creation and another join.", {}, kit)
+    local ubi_settings = remote_call("test_economy_ubi_settings", 1)
+    add_result("Admin can save UBI rates from the Economy tab", ubi_settings.ok, "Only admins can save the base and progression rates.", {}, ubi_settings)
     test_state.app_event_cases_done = true
   end
 
@@ -2799,7 +2820,17 @@ script.on_event(defines.events.on_tick, function(event)
     test_state.app_event_cases_done and
     not test_state.finished
   then
-    run_ui_open_case()
+    if not test_state.market_started then
+      run_ui_open_case()
+      test_state.market_started = true
+    end
+    local result = remote_call("test_market_chests")
+    if not result then return end
+    add_result("Multi-item trade, shop checkout and sink", result.ok, "Only approved goods move and wallets settle exactly.", {}, result)
+    local tracking = remote_call("test_inserter_tracking")
+    add_result("Inserter neighborhood and pending deliveries survive lifecycle changes", tracking.ok,
+      "Cached arms follow rotation, teleportation, replacement and capacity changes. In-flight deliveries are indexed, migrated and cleared.",
+      {}, tracking)
     write_report()
   end
 end)

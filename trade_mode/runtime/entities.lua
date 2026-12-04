@@ -2,11 +2,11 @@ local constants = require("trade_mode.runtime.constants")
 local format = require("trade_mode.runtime.format")
 local ledger = require("trade_mode.core.ledger")
 local orders = require("trade_mode.core.orders")
-local pricing = require("trade_mode.core.pricing")
 local runtime_state = require("trade_mode.runtime.state")
 local util = require("trade_mode.core.util")
 
 local entities = {}
+local arm_neighborhoods = setmetatable({}, {__mode = "k"})
 
 local function is_trade_box(entity)
   return entity and entity.valid and entity.name == constants.entity_name
@@ -58,9 +58,35 @@ local function ensure_box_record(entity)
   return record
 end
 
-local function ensure_inserter_record(entity)
-  local runtime = runtime_state.runtime()
-  local key = inserter_key(entity)
+local function refresh_inserter_capacity(record, entity)
+  local force = entity.force
+  local regular, bulk = force.inserter_stack_size_bonus, force.bulk_inserter_capacity_bonus
+  local behavior = entity.get_control_behavior()
+  local circuit_controlled = behavior and behavior.circuit_set_stack_size
+  if not circuit_controlled and record.capacity_regular_bonus == regular and record.capacity_bulk_bonus == bulk then
+    return
+  end
+
+  -- Read the engine's pickup limit without the economic cap. A circuit can
+  -- change that limit on any tick, so it always takes the live path.
+  local previous = entity.inserter_stack_size_override
+  if previous ~= 0 then entity.inserter_stack_size_override = 0 end
+  local target = entity.inserter_target_pickup_count
+  if previous ~= 0 then entity.inserter_stack_size_override = previous end
+  local valid_target = util.is_positive_integer(target)
+  if valid_target then
+    record.natural_stack_size = math.max(record.natural_stack_size, target)
+  end
+  -- Persist the last probe so a joining client makes the same decisions about
+  -- when to touch the engine override as a peer that has been running already.
+  local cache_limit = valid_target and not circuit_controlled
+  record.capacity_regular_bonus = cache_limit and regular or nil
+  record.capacity_bulk_bonus = cache_limit and bulk or nil
+end
+
+local function ensure_inserter_record(entity, runtime, key)
+  runtime = runtime or runtime_state.runtime()
+  key = key or util.id_key(entity.unit_number)
   local record = runtime.inserters[key]
   if record == nil then
     record = {
@@ -72,7 +98,6 @@ local function ensure_inserter_record(entity)
       pending_count = 0,
       pending_unit_price = nil,
       last_seen_tick = 0,
-      min_unit_price = nil,
       natural_stack_size = 1,
       original_stack_override = entity.inserter_stack_size_override,
     }
@@ -82,25 +107,17 @@ local function ensure_inserter_record(entity)
   record.pending_count = record.pending_count or 0
   record.last_seen_tick = record.last_seen_tick or 0
   record.natural_stack_size = record.natural_stack_size or 1
-  if record.min_unit_price ~= nil and not util.is_positive_integer(record.min_unit_price) then
-    record.min_unit_price = nil
-  end
   if record.pending_unit_price ~= nil and not util.is_positive_integer(record.pending_unit_price) then
     record.pending_unit_price = nil
   end
 
   record.entity = entity
   track_destruction(record, entity, runtime, "inserter", key)
-  if entity.last_user and entity.last_user.valid then
-    record.owner_player_index = entity.last_user.index
+  local user = entity.last_user
+  if user and user.valid then
+    record.owner_player_index = user.index
   end
-  local previous_override = entity.inserter_stack_size_override
-  entity.inserter_stack_size_override = 0
-  local target_pickup_count = entity.inserter_target_pickup_count
-  entity.inserter_stack_size_override = previous_override
-  if util.is_positive_integer(target_pickup_count) then
-    record.natural_stack_size = math.max(record.natural_stack_size, target_pickup_count)
-  end
+  refresh_inserter_capacity(record, entity)
   return record
 end
 
@@ -169,29 +186,57 @@ local function should_show_tags()
   return settings.global[constants.setting_enable_chart_tags].value
 end
 
-function entities.refresh_tags_for_box(box_id)
+local function add_missing_chart_tag(tags, force, surface, tag_spec, buyer)
+  local tag = tags[force.name]
+  if tag and tag.valid then
+    return
+  end
+
+  tag_spec.last_user = buyer and buyer.valid and buyer.force == force and buyer or nil
+  tags[force.name] = force.add_chart_tag(surface, tag_spec)
+end
+
+function entities.refresh_tags_for_box(box_id, charting_force)
   local root = runtime_state.root()
   local record = root.runtime.trade_boxes[box_id]
-  local order = orders.get_by_box_id(root.orders, box_id)
-  if not record or not record.entity.valid or not order or order.status ~= "active" or not should_show_tags() then
+  local entity = record and record.entity
+  local active = {}
+  for _, listing in ipairs(orders.for_box(root.orders, box_id)) do
+    if listing.status == "active" then active[#active + 1] = listing end
+  end
+  local order = active[1]
+  if not entity or not entity.valid or not order or order.status ~= "active" or not should_show_tags() then
     destroy_tags_for_box(box_id)
     return
   end
 
-  destroy_tags_for_box(box_id)
-  local tags = {}
-  local buyer_player = game.get_player(order.buyer_id)
-  local force = record.entity.force
+  if not charting_force then
+    destroy_tags_for_box(box_id)
+  end
+  local tags = root.runtime.market_tags[box_id] or {}
+  local buyer = game.get_player(order.buyer_id)
   local tag_spec = {
-    position = record.entity.position,
+    position = entity.position,
     icon = {type = "item", name = order.item_name},
     text = tostring(order.unit_price),
   }
-  if buyer_player and buyer_player.valid then
-    tag_spec.last_user = buyer_player
+  if #active > 1 then
+    local labels = {}
+    for _, listing in ipairs(active) do
+      labels[#labels + 1] = "[item=" .. listing.item_name .. "] " .. listing.unit_price
+    end
+    tag_spec.text = table.concat(labels, "  ")
   end
-  tags[force.name] = force.add_chart_tag(record.entity.surface, tag_spec)
-  root.runtime.market_tags[box_id] = tags
+  if charting_force then
+    add_missing_chart_tag(tags, charting_force, entity.surface, tag_spec, buyer)
+  else
+    for force_name, force in pairs(game.forces) do
+      if runtime_state.wallet_id_for_force(force_name) then
+        add_missing_chart_tag(tags, force, entity.surface, tag_spec, buyer)
+      end
+    end
+  end
+  root.runtime.market_tags[box_id] = next(tags) and tags or nil
 end
 
 function entities.refresh_all_tags()
@@ -200,17 +245,20 @@ function entities.refresh_all_tags()
   end
 end
 
-function entities.refresh_tags_in_area(surface_index, force_name, area)
+function entities.refresh_tags_in_area(surface_index, force, area)
+  if not runtime_state.wallet_id_for_force(force.name) then
+    return
+  end
+
   for box_id, record in pairs(runtime_state.runtime().trade_boxes) do
     local entity = record.entity
     if
       entity and
       entity.valid and
       entity.surface.index == surface_index and
-      entity.force.name == force_name and
       position_in_area(entity.position, area)
     then
-      entities.refresh_tags_for_box(box_id)
+      entities.refresh_tags_for_box(box_id, force)
     end
   end
 end
@@ -233,15 +281,29 @@ function entities.snapshot_box_inventory(record)
   local counts = {}
   if record.entity.valid then
     local inventory = box_inventory(record.entity)
-    for slot = 1, #inventory do
-      local stack = inventory[slot]
-      if stack.valid_for_read then
-        local key = entities.stack_signature(stack)
-        counts[key] = (counts[key] or 0) + stack.count
+    if not inventory.is_empty() then
+      for slot = 1, #inventory do
+        local stack = inventory[slot]
+        if stack.valid_for_read then
+          local key = entities.stack_signature(stack)
+          counts[key] = (counts[key] or 0) + stack.count
+        end
       end
     end
   end
   record.inventory_baseline = counts
+end
+
+function entities.listing_counts(record, order)
+  record.listing_counts = record.listing_counts or {}
+  local counts = record.listing_counts[order.id]
+  if not counts or counts.item ~= order.item_name then
+    local legacy = not counts and record.last_known_item_name == order.item_name
+    counts = {item = order.item_name, count = legacy and record.tracked_item_count or box_inventory(record.entity).get_item_count(order.item_name),
+      outgoing = legacy and record.outgoing_counts or nil}
+    record.listing_counts[order.id] = counts
+  end
+  return counts
 end
 
 function entities.register_trade_box(entity)
@@ -250,9 +312,12 @@ function entities.register_trade_box(entity)
   end
 
   local record = ensure_box_record(entity)
-  local existing_order = orders.get_by_box_id(runtime_state.root().orders, record.box_id)
-  if existing_order and not prototypes.item[existing_order.item_name] then
-    orders.cancel_order(runtime_state.root().orders, existing_order.id, game.tick)
+  for _, existing in ipairs(orders.for_box(runtime_state.root().orders, record.box_id)) do
+    if not prototypes.item[existing.item_name] then
+      orders.cancel_order(runtime_state.root().orders, existing.id, game.tick)
+    else
+      entities.listing_counts(record, existing)
+    end
   end
   entities.sync_box_filters(record.box_id)
   local order = orders.get_by_box_id(runtime_state.root().orders, record.box_id)
@@ -278,8 +343,7 @@ function entities.unregister_trade_box(entity_or_id)
       runtime.tracked_destructions[record.destroy_registration] = nil
     end
   end
-  local order = orders.get_by_box_id(runtime_state.root().orders, key)
-  if order and order.status ~= "cancelled" then
+  for _, order in ipairs(orders.for_box(runtime_state.root().orders, key)) do
     orders.cancel_order(runtime_state.root().orders, order.id, game.tick)
   end
   destroy_tags_for_box(key)
@@ -296,10 +360,11 @@ end
 
 function entities.unregister_inserter(id)
   local runtime = runtime_state.runtime()
+  runtime.pending_inserters[id] = nil
   local record = runtime.inserters[id]
   if record then
     local box = runtime.trade_boxes[record.budget_box_id]
-    if box then
+    if box and box.budget_inserters then
       box.budget_inserters[id] = nil
     end
     if record.destroy_registration then
@@ -328,54 +393,29 @@ function entities.clear_inserter_pending(record_or_entity)
   if not record then
     return
   end
+  runtime_state.runtime().pending_inserters[record.inserter_id] = nil
   record.pending_box_id = nil
+  record.pending_order_id = nil
   record.pending_item_name = nil
   record.pending_count = 0
   record.pending_unit_price = nil
   record.last_seen_tick = 0
 end
 
-function entities.inserter_min_unit_price(record_or_entity)
-  local record = lookup_inserter_record(record_or_entity)
-  if not record then
-    return nil
-  end
-  return record.min_unit_price
-end
-
-function entities.set_inserter_min_price(record_or_entity, min_unit_price)
-  local record = lookup_inserter_record(record_or_entity)
-  if not record then
-    return {
-      ok = false,
-      error = "inserter_not_found",
-    }
-  end
-
-  if min_unit_price ~= nil then
-    pricing.validate_unit_price(min_unit_price)
-  end
-  record.min_unit_price = min_unit_price
+local function nearby_arm_filter(position, distance)
   return {
-    ok = true,
-    record = record,
-  }
-end
-
-local function inserters_near_box(entity, distance)
-  local position = entity.position
-  return entity.surface.find_entities_filtered({
     area = {
       {position.x - distance, position.y - distance},
       {position.x + distance, position.y + distance},
     },
     type = "inserter",
-  })
+  }
 end
 
 local function drops_into_box(inserter, box, position)
-  if inserter.drop_target == box then
-    return true
+  local target = inserter.drop_target
+  if target then
+    return target == box
   end
   local drop_position = inserter.drop_position
   return math.abs(drop_position.x - position.x) <= 0.6
@@ -390,7 +430,7 @@ function entities.find_nearby_inserter_records(box_record)
 
   local results = {}
   local position = entity.position
-  for _, inserter in ipairs(inserters_near_box(entity, 2)) do
+  for _, inserter in ipairs(entity.surface.find_entities_filtered(nearby_arm_filter(position, 2))) do
     if drops_into_box(inserter, entity, position) then
       results[#results + 1] = ensure_inserter_record(inserter)
     end
@@ -408,21 +448,22 @@ function entities.find_trade_box_records_near_inserter(inserter)
   end
 
   local results = {}
+  local target = inserter.drop_target
+  if target then
+    if is_trade_box(target) then
+      results[1] = ensure_box_record(target)
+    end
+    return results
+  end
+
+  local drop = inserter.drop_position
   local area = {
-    {inserter.position.x - 2, inserter.position.y - 2},
-    {inserter.position.x + 2, inserter.position.y + 2},
+    {drop.x - 0.6, drop.y - 0.6},
+    {drop.x + 0.6, drop.y + 0.6},
   }
   local found = inserter.surface.find_entities_filtered({area = area, name = constants.entity_name})
   for _, box in ipairs(found) do
-    local targets_box = inserter.drop_target == box
-    local drop_position = inserter.drop_position
-    if not targets_box then
-      targets_box =
-        math.abs(drop_position.x - box.position.x) <= 0.6 and
-        math.abs(drop_position.y - box.position.y) <= 0.6
-    end
-
-    if targets_box then
+    if drops_into_box(inserter, box, box.position) then
       results[#results + 1] = ensure_box_record(box)
     end
   end
@@ -431,6 +472,78 @@ function entities.find_trade_box_records_near_inserter(inserter)
     return left.box_id < right.box_id
   end)
   return results
+end
+
+local function store_accepted_price(record, order)
+  record.accepted_items[order.item_name] = {id = order.id, price = order.unit_price}
+  record.accepted_unit_price = order.unit_price
+end
+
+local function sync_inserter_price(record, box_id, order)
+  if record.price_box_id ~= box_id then
+    record.price_box_id = box_id
+    record.accepted_items = {}
+    record.accepted_unit_price = nil
+  elseif not record.accepted_items then
+    record.accepted_items = {}
+    if record.accepted_item_name and record.accepted_order_id and record.accepted_unit_price then
+      record.accepted_items[record.accepted_item_name] = {id = record.accepted_order_id, price = record.accepted_unit_price}
+    end
+  end
+  if order and not record.accepted_items[order.item_name] then
+    -- A renamed order needs approval even when its new item has never been seen.
+    local renamed = false
+    for _, prior in pairs(record.accepted_items) do
+      if prior.id == order.id then renamed = true end
+    end
+    if not renamed then store_accepted_price(record, order) end
+  end
+  -- Carry forward deliveries that were authorized under the old minimum-price rule.
+  if order and not record.pending_order_id and record.pending_box_id == box_id
+    and record.pending_item_name == order.item_name and util.is_positive_integer(record.pending_unit_price) then
+    if util.is_positive_integer(record.min_unit_price) and record.pending_unit_price >= record.min_unit_price then
+      record.pending_order_id = order.id
+    else
+      entities.clear_inserter_pending(record)
+    end
+  end
+  record.min_unit_price = nil
+end
+
+function entities.inserter_trade_context(record, item_name)
+  local box = entities.find_trade_box_records_near_inserter(record.entity)[1]
+  local order = box and orders.get_by_box_id(runtime_state.root().orders, box.box_id, item_name)
+  sync_inserter_price(record, box and box.box_id, order)
+  return box, order
+end
+
+function entities.initialize_box_inserter_prices(box)
+  local listings = orders.for_box(runtime_state.root().orders, box.box_id)
+  for _, record in ipairs(entities.find_nearby_inserter_records(box)) do
+    for _, order in ipairs(listings) do sync_inserter_price(record, box.box_id, order) end
+  end
+end
+
+function entities.inserter_accepts_order(record, order)
+  local entry = record.accepted_items and record.accepted_items[order.item_name]
+  return record.price_box_id == order.box_id and entry and entry.id == order.id and order.unit_price >= entry.price
+end
+
+function entities.accept_inserter_price(record, expected)
+  local box, order = entities.inserter_trade_context(record, expected.item_name)
+  if not order or order.id ~= expected.order_id or order.item_name ~= expected.item_name
+    or order.unit_price ~= expected.unit_price then
+    return nil
+  end
+  if not entities.inserter_accepts_order(record, order) then
+    store_accepted_price(record, order)
+  end
+  return box.box_id
+end
+
+local function has_locked_price(record, order)
+  return record.pending_box_id == order.box_id and record.pending_order_id == order.id
+    and record.pending_item_name == order.item_name and util.is_positive_integer(record.pending_unit_price)
 end
 
 function entities.find_trade_box_records_in_inserter_area(inserter)
@@ -458,63 +571,107 @@ function entities.find_trade_box_records_in_inserter_area(inserter)
   return results
 end
 
-function entities.capture_inserter_candidates(box_record, order, tick)
+local function cached_arm_is_in_place(entry, surface_index)
+  local arm = entry.entity
+  if not arm.valid or arm.surface_index ~= surface_index or arm.direction ~= entry.direction
+    or arm.mirroring ~= entry.mirroring or arm.orientation ~= entry.orientation then return false end
+  local position = arm.position
+  return position.x == entry.x and position.y == entry.y
+end
+
+local function nearby_box_arms(box_record, position)
+  local box = box_record.entity
+  local surface = box.surface
+  local surface_index = surface.index
+  local cached = arm_neighborhoods[box_record]
+  if cached and cached.surface_index == surface_index and cached.x == position.x and cached.y == position.y
+    and surface.count_entities_filtered(cached.filter) == #cached.arms then
+    -- A matching count also needs matching members. Scripts can teleport one
+    -- arm out and another in during the same tick without raising an event.
+    local same_arms = true
+    for _, entry in ipairs(cached.arms) do
+      if not cached_arm_is_in_place(entry, surface_index) then
+        same_arms = false
+        break
+      end
+    end
+    if same_arms then return cached.arms end
+  end
+
+  -- One query covers the incoming search area and the outgoing pickup radius.
+  local filter = nearby_arm_filter(position, 3)
+  local arms = {}
+  for _, arm in ipairs(surface.find_entities_filtered(filter)) do
+    local center = arm.position
+    local bounds = arm.bounding_box
+    local dx, dy = center.x - position.x, center.y - position.y
+    arms[#arms + 1] = {
+      id = util.id_key(arm.unit_number),
+      entity = arm,
+      x = center.x, y = center.y,
+      direction = arm.direction, mirroring = arm.mirroring, orientation = arm.orientation,
+      can_deliver = bounds.left_top.x <= position.x + 2 and bounds.right_bottom.x >= position.x - 2
+        and bounds.left_top.y <= position.y + 2 and bounds.right_bottom.y >= position.y - 2,
+      can_pick_up = dx * dx + dy * dy <= 9,
+    }
+  end
+  table.sort(arms, function(left, right) return left.id < right.id end)
+  arm_neighborhoods[box_record] = {surface_index = surface_index, x = position.x, y = position.y, filter = filter, arms = arms}
+  return arms
+end
+
+function entities.box_arms(box_record)
   local box = box_record.entity
   local position = box.position
-  local candidates = {}
-  local outgoing = {}
-  -- One query covers the incoming search area and the outgoing pickup radius.
-  for _, inserter in ipairs(inserters_near_box(box, 3)) do
-    if drops_into_box(inserter, box, position) then
-      local bounds = inserter.bounding_box
-      if bounds.left_top.x <= position.x + 2 and bounds.right_bottom.x >= position.x - 2
-        and bounds.left_top.y <= position.y + 2 and bounds.right_bottom.y >= position.y - 2 then
-        candidates[#candidates + 1] = ensure_inserter_record(inserter)
-      end
+  local runtime = runtime_state.runtime()
+  local incoming, outgoing = {}, {}
+  for _, entry in ipairs(nearby_box_arms(box_record, position)) do
+    local arm = entry.entity
+    -- Targets can change between ticks even while an arm stays in place.
+    if entry.can_deliver and drops_into_box(arm, box, position) then
+      incoming[#incoming + 1] = ensure_inserter_record(arm, runtime, entry.id)
     end
-    local arm_position = inserter.position
-    local dx, dy = arm_position.x - position.x, arm_position.y - position.y
-    if dx * dx + dy * dy <= 9 then
-      local pickup = inserter.pickup_position
-      if inserter.pickup_target == box
-        or (math.abs(pickup.x - position.x) < 0.6 and math.abs(pickup.y - position.y) < 0.6) then
-        outgoing[#outgoing + 1] = inserter
+    if entry.can_pick_up then
+      local picks_up = arm.pickup_target == box
+      if not picks_up then
+        local pickup = arm.pickup_position
+        picks_up = math.abs(pickup.x - position.x) < 0.6 and math.abs(pickup.y - position.y) < 0.6
       end
+      if picks_up then outgoing[#outgoing + 1] = arm end
     end
   end
-  table.sort(candidates, function(left, right)
-    return left.inserter_id < right.inserter_id
-  end)
+  return incoming, outgoing
+end
 
+function entities.capture_inserter_candidates(box_record, order, tick, candidates)
+  local pending = runtime_state.runtime().pending_inserters
   for _, inserter_record in ipairs(candidates) do
     local inserter = inserter_record.entity
-    if inserter.valid and entities.matches_order_item(inserter.held_stack, order.item_name) then
+    sync_inserter_price(inserter_record, box_record.box_id, order)
+    local locked = has_locked_price(inserter_record, order)
+    if (locked or (order.status == "active" and entities.inserter_accepts_order(inserter_record, order)))
+      and entities.matches_order_item(inserter.held_stack, order.item_name) then
       local held_count = inserter.held_stack.count
-      local should_lock_price =
-        inserter_record.pending_box_id ~= box_record.box_id or
-        inserter_record.pending_item_name ~= order.item_name or
-        inserter_record.pending_unit_price == nil
-
       inserter_record.pending_box_id = box_record.box_id
+      inserter_record.pending_order_id = order.id
       inserter_record.pending_item_name = order.item_name
-      if should_lock_price or held_count > (inserter_record.pending_count or 0) then
+      if not locked or held_count > (inserter_record.pending_count or 0) then
         inserter_record.pending_count = held_count
       end
-      if should_lock_price then
+      if not locked then
         inserter_record.pending_unit_price = order.unit_price
       end
       inserter_record.last_seen_tick = tick
+      pending[inserter_record.inserter_id] = true
     end
   end
-  return candidates, outgoing
 end
 
-function entities.find_pending_inserter_owner(box_record, order, tick, candidates)
+function entities.find_pending_inserter_owner(order, tick, candidates)
   local chosen = nil
   for _, record in ipairs(candidates) do
     if
-      record.pending_box_id == box_record.box_id and
-      record.pending_item_name == order.item_name and
+      has_locked_price(record, order) and
       record.last_seen_tick >= (tick - 2) and
       (record.pending_count or 0) > (entities.matches_order_item(record.entity.held_stack, order.item_name) and record.entity.held_stack.count or 0)
     then
@@ -526,17 +683,65 @@ function entities.find_pending_inserter_owner(box_record, order, tick, candidate
   return chosen
 end
 
+-- Keep the player's filter choices while an offer is paused, unaffordable or below its minimum.
+-- Restore the full selection when all eligible offers recover or the arm disconnects.
+function entities.restore_delivery_filters(record)
+  local saved = record.delivery_filters
+  local arm = record.entity
+  if saved and arm.valid then
+    for slot = 1, arm.filter_slot_count do arm.set_filter(slot, saved.slots[slot]) end
+    arm.inserter_filter_mode = saved.mode
+    arm.use_filters = saved.enabled
+  end
+  record.delivery_filters = nil
+end
+
+local function restrict_deliveries(record, allowed, blocked)
+  local arm = record.entity
+  if not blocked or #allowed == 0 or arm.filter_slot_count == 0 then
+    entities.restore_delivery_filters(record)
+    return
+  end
+  local behavior = arm.get_control_behavior()
+  if behavior and behavior.circuit_set_filters then return end
+  local saved = record.delivery_filters
+  if not saved then
+    saved = {enabled = arm.use_filters, mode = arm.inserter_filter_mode or "whitelist", slots = {}}
+    for slot = 1, arm.filter_slot_count do saved.slots[slot] = arm.get_filter(slot) end
+    record.delivery_filters = saved
+  end
+  local key = table.concat(allowed, "|")
+  if key == saved.applied then return end
+  local selected = {}
+  for _, item in ipairs(allowed) do
+    local match
+    for _, filter in pairs(saved.slots) do
+      if filter.name == item then match = filter end
+    end
+    if not saved.enabled or (saved.mode == "blacklist" and not match) then
+      selected[#selected + 1] = item
+    elseif saved.mode == "whitelist" and match then
+      selected[#selected + 1] = match
+    end
+  end
+  arm.use_filters = true
+  arm.inserter_filter_mode = "whitelist"
+  for slot = 1, arm.filter_slot_count do arm.set_filter(slot, selected[slot]) end
+  saved.applied = key
+end
+
 function entities.release_inserter_budget(record)
-  if not record.budget_applied then
+  if not record or not record.budget_applied then
     return
   end
   local inserter = record.entity
   if inserter.valid then
+    entities.restore_delivery_filters(record)
     inserter.disabled_by_script = record.original_disabled_by_script or false
     inserter.inserter_stack_size_override = record.original_stack_override or 0
   end
   local box = runtime_state.runtime().trade_boxes[record.budget_box_id]
-  if box then
+  if box and box.budget_inserters then
     box.budget_inserters[record.inserter_id] = nil
   end
   record.budget_applied = nil
@@ -544,9 +749,7 @@ function entities.release_inserter_budget(record)
   record.original_disabled_by_script = nil
 end
 
-function entities.set_inserter_budget(box_record, order, nearby)
-  local buyer_wallet_id = runtime_state.order_wallet_id(order) or order.buyer_id
-  local buyer_balance = ledger.get_balance(runtime_state.root().ledger, buyer_wallet_id)
+function entities.set_inserter_budget(box_record, listings, nearby)
   local previous = box_record.budget_inserters or {}
   local managed = {}
 
@@ -562,40 +765,30 @@ function entities.set_inserter_budget(box_record, order, nearby)
       inserter_record.budget_box_id = box_record.box_id
     end
     managed[inserter_record.inserter_id] = true
-    if order.status ~= "active" then
-      inserter.disabled_by_script = true
-    else
-      local held_matching_order_item = entities.matches_order_item(inserter.held_stack, order.item_name)
-      local min_unit_price = inserter_record.min_unit_price
-      local has_locked_in_flight_price =
-        min_unit_price ~= nil and
-        held_matching_order_item and
-        inserter_record.pending_box_id == box_record.box_id and
-        inserter_record.pending_item_name == order.item_name and
-        util.is_positive_integer(inserter_record.pending_unit_price) and
-        inserter_record.pending_unit_price >= min_unit_price
-      local effective_unit_price = has_locked_in_flight_price and inserter_record.pending_unit_price or order.unit_price
-      local affordable_units = math.floor(buyer_balance / effective_unit_price)
-      local has_valid_floor =
-        min_unit_price ~= nil and
-        (order.unit_price >= min_unit_price or has_locked_in_flight_price)
-      if not has_valid_floor or affordable_units <= 0 then
-        inserter.disabled_by_script = true
-        inserter.inserter_stack_size_override = 0
-      else
-        -- Let inserters move as much as the buyer can currently afford, up to the
-        -- inserter's observed natural pickup size. Regular inserters therefore stay
-        -- at 1, while bulk inserters can move full or partial stacks.
-        local natural_stack_size = inserter_record.natural_stack_size or inserter.inserter_target_pickup_count or 1
-        local original_limit = inserter_record.original_stack_override
-        if original_limit > 0 then
-          natural_stack_size = math.min(natural_stack_size, original_limit)
+    local allowed = {}
+    local limit = inserter_record.natural_stack_size
+    if inserter_record.original_stack_override > 0 then
+      limit = math.min(limit, inserter_record.original_stack_override)
+    end
+    local holding = inserter.held_stack.valid_for_read
+    for _, order in ipairs(listings) do
+      local locked = has_locked_price(inserter_record, order)
+      local matches = not holding or entities.matches_order_item(inserter.held_stack, order.item_name)
+      if matches and order.status == "active" and (locked or entities.inserter_accepts_order(inserter_record, order)) then
+        local wallet = runtime_state.order_wallet_id(order) or order.buyer_id
+        local price = locked and inserter_record.pending_unit_price or order.unit_price
+        local affordable = math.floor(ledger.get_balance(runtime_state.root().ledger, wallet) / price)
+        if affordable > 0 then
+          allowed[#allowed + 1] = order.item_name
+          limit = math.min(limit, affordable)
         end
-        local stack_limit = math.max(1, math.min(affordable_units, natural_stack_size))
-        inserter.disabled_by_script = inserter_record.original_disabled_by_script
-        inserter.inserter_stack_size_override = stack_limit
       end
     end
+    if not holding then restrict_deliveries(inserter_record, allowed, #allowed < #listings) end
+    local disabled = inserter_record.original_disabled_by_script or #allowed == 0
+    if inserter.disabled_by_script ~= disabled then inserter.disabled_by_script = disabled end
+    local override = #allowed > 0 and limit or 0
+    if inserter.inserter_stack_size_override ~= override then inserter.inserter_stack_size_override = override end
   end
   local inserters = runtime_state.runtime().inserters
   for id in pairs(previous) do
@@ -618,15 +811,18 @@ function entities.release_trade_box_budget(box_record)
   box_record.budget_inserters = nil
 end
 
-function entities.restore_legacy_inserter_budgets()
+function entities.refresh_inserters_on_configuration_change()
   for _, record in pairs(runtime_state.runtime().inserters) do
+    -- A prototype update can change the pickup limit without changing research.
+    record.capacity_regular_bonus = nil
+    record.capacity_bulk_bonus = nil
     if record.budget_applied and not record.budget_box_id then
       entities.release_inserter_budget(record)
     end
   end
 end
 
-function entities.sync_box_filters(box_id)
+function entities.sync_box_filters(box_id, listings)
   local root = runtime_state.root()
   local box_record = root.runtime.trade_boxes[box_id]
   if not box_record or not box_record.entity.valid then
@@ -638,21 +834,50 @@ function entities.sync_box_filters(box_id)
     return
   end
 
-  local order = orders.get_by_box_id(root.orders, box_id)
-  local item_name = order and order.item_name or nil
-  if box_record.synced_filter_item_name == item_name then
+  listings = listings or orders.for_box(root.orders, box_id)
+  local names = {}
+  for _, order in ipairs(listings) do names[#names + 1] = order.item_name end
+  local key = table.concat(names, "|")
+  if box_record.filter_key == key then
     return
   end
 
-  local all_slots_synced = true
+  -- Count occupied slots first so a new listing gets space even if the chest
+  -- already holds many stacks of its first item.
+  local used = {}
+  for _, name in ipairs(names) do used[name] = 0 end
+  local retry = false
   for slot = 1, #inventory do
-    if item_name == nil or inventory.can_set_filter(slot, item_name) then
-      inventory.set_filter(slot, item_name)
-    else
-      all_slots_synced = false
+    local stack = inventory[slot]
+    if stack.valid_for_read and used[stack.name] then
+      used[stack.name] = used[stack.name] + 1
+    elseif stack.valid_for_read and #names > 0 then
+      retry = true
     end
   end
-  box_record.synced_filter_item_name = all_slots_synced and item_name or nil
+  local fair_share = math.ceil(#inventory / math.max(1, #names))
+  for _, count in pairs(used) do
+    if count > fair_share then retry = true end
+  end
+  for slot = 1, #inventory do
+    local stack = inventory[slot]
+    local item = stack.valid_for_read and used[stack.name] and stack.name or nil
+    if not stack.valid_for_read then
+      for _, name in ipairs(names) do
+        if not item or used[name] < used[item] then item = name end
+      end
+      if item then used[item] = used[item] + 1 end
+    end
+    if item or #names == 0 then
+      local current = inventory.get_filter(slot)
+      if (current and current.name) ~= item or (current and current.quality ~= "normal") then
+        inventory.set_filter(slot, item)
+      end
+    end
+  end
+  box_record.filter_key = nil
+  if not retry then box_record.filter_key = key end
+  box_record.synced_filter_item_name = #names == 1 and names[1] or nil
 end
 
 function entities.describe_box(box_id)

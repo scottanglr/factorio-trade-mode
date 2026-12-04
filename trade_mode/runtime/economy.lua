@@ -8,6 +8,22 @@ local trade = require("trade_mode.runtime.trade")
 local ubi = require("trade_mode.core.ubi")
 
 local economy = {}
+local MAX_EXACT_GOLD = 9007199254740991
+
+function economy.set_ubi_rates(player, base_income, income_scale)
+  if not player.admin or not base_income or not income_scale
+    or not (base_income >= 0 and base_income <= MAX_EXACT_GOLD)
+    or not (income_scale >= 0 and income_scale <= MAX_EXACT_GOLD) then
+    return false
+  end
+
+  runtime_state.root().ubi_config = {
+    base_income = base_income,
+    income_scale = income_scale,
+    income_exponent = constants.ubi.income_exponent,
+  }
+  return true
+end
 
 local function empty_breakdown()
   local breakdown = {}
@@ -17,84 +33,88 @@ local function empty_breakdown()
   return breakdown
 end
 
-local function sample_total_raw_ore()
-  local per_force = {}
+local function sample_force_raw_ore(force)
   local total = 0
-  local total_breakdown = empty_breakdown()
-
-  for force_name, force in pairs(game.forces) do
-    if force_name ~= "enemy" and force_name ~= "neutral" then
-      local force_total = 0
-      local force_breakdown = empty_breakdown()
-      for _, surface in pairs(game.surfaces) do
-        local stats = force.get_item_production_statistics(surface)
-        for _, ore_name in ipairs(constants.ore_names) do
-          local amount = stats.get_output_count(ore_name)
-          force_breakdown[ore_name] = force_breakdown[ore_name] + amount
-          total_breakdown[ore_name] = total_breakdown[ore_name] + amount
-          force_total = force_total + amount
-          total = total + amount
-        end
-      end
-      per_force[force_name] = {
-        total = force_total,
-        breakdown = force_breakdown,
-      }
+  local breakdown = empty_breakdown()
+  for _, surface in pairs(game.surfaces) do
+    local stats = force.get_item_production_statistics(surface)
+    for _, ore_name in ipairs(constants.ore_names) do
+      local amount = stats.get_output_count(ore_name)
+      breakdown[ore_name] = breakdown[ore_name] + amount
+      total = total + amount
     end
   end
-
-  return per_force, {
-    total = total,
-    breakdown = total_breakdown,
-  }
+  return total, breakdown
 end
 
 function economy.tick_second(second)
   local root = runtime_state.root()
   local runtime = runtime_state.runtime()
-  local per_force = sample_total_raw_ore()
-  local total_gold_per_second = 0
   local total_recent_raw_ore_per_minute = 0
   local total_breakdown_per_minute = empty_breakdown()
+  local snapshots = {}
 
-  runtime.economy_snapshots = {}
+  for force_name, force in pairs(game.forces) do
+    if runtime_state.wallet_id_for_force(force_name) then
+      local total, breakdown = sample_force_raw_ore(force)
+      local force_ubi = runtime_state.ubi_state(force_name)
+      if force_ubi.last_graph_ore then
+        metrics.record_team_amount(root.metrics, "ore", second, force_name, total - force_ubi.last_graph_ore)
+      end
+      force_ubi.last_graph_ore = total
+      ubi.record_ore_sample(force_ubi, second, total, breakdown)
+      local snapshot = ubi.get_recent_ore_per_minute(force_ubi)
+      snapshot.gold_per_second = 0
+      snapshot.online_player_count = 0
+      snapshots[force_name] = snapshot
 
-  for force_name, sample in pairs(per_force) do
-    local force_ubi = runtime_state.ubi_state(force_name)
-    ubi.record_ore_sample(force_ubi, second, sample.total, sample.breakdown)
-    local ore_snapshot = ubi.get_recent_ore_per_minute(force_ubi)
-    local payout_plan = ubi.plan_distribution(
-      force_ubi,
-      constants.ubi,
-      ore_snapshot.recent_raw_ore_per_minute,
-      runtime_state.online_player_ids(force_name)
-    )
-
-    runtime.economy_snapshots[force_name] = {
-      gold_per_second = payout_plan.raw_gold_per_second,
-      recent_raw_ore_per_minute = ore_snapshot.recent_raw_ore_per_minute,
-      breakdown_per_minute = ore_snapshot.breakdown_per_minute,
-    }
-
-    total_gold_per_second = total_gold_per_second + payout_plan.raw_gold_per_second
-    total_recent_raw_ore_per_minute = total_recent_raw_ore_per_minute + ore_snapshot.recent_raw_ore_per_minute
-    for _, ore_name in ipairs(constants.ore_names) do
-      total_breakdown_per_minute[ore_name] = total_breakdown_per_minute[ore_name] + (ore_snapshot.breakdown_per_minute[ore_name] or 0)
-    end
-
-    for player_id, amount in pairs(payout_plan.payouts) do
-      if amount > 0 then
-        local wallet_id = runtime_state.wallet_id_for_player(player_id)
-        ledger.credit(root.ledger, wallet_id, amount, "ubi")
-        trade.mark_orders_for_wallet_dirty(wallet_id)
-        metrics.record_ubi(root.metrics, second, amount, player_id, force_name)
+      total_recent_raw_ore_per_minute = total_recent_raw_ore_per_minute + snapshot.recent_raw_ore_per_minute
+      for _, ore_name in ipairs(constants.ore_names) do
+        total_breakdown_per_minute[ore_name] = total_breakdown_per_minute[ore_name] + snapshot.breakdown_per_minute[ore_name]
       end
     end
   end
 
-  runtime.economy_snapshot.gold_per_second = total_gold_per_second
-  runtime.economy_snapshot.recent_raw_ore_per_minute = total_recent_raw_ore_per_minute
-  runtime.economy_snapshot.breakdown_per_minute = total_breakdown_per_minute
+  local active_team_count = 0
+  for _, player in pairs(game.connected_players) do
+    local snapshot = snapshots[player.force.name]
+    if snapshot then
+      if snapshot.online_player_count == 0 then
+        active_team_count = active_team_count + 1
+      end
+      snapshot.online_player_count = snapshot.online_player_count + 1
+    end
+  end
+
+  local ore_per_team_per_minute = 0
+  local per_team_gold_per_second = 0
+  if active_team_count > 0 then
+    ore_per_team_per_minute = math.max(0, total_recent_raw_ore_per_minute) / active_team_count
+    per_team_gold_per_second = ubi.compute_gold_per_second(runtime_state.ubi_config(), ore_per_team_per_minute)
+  end
+  local team_payout = ubi.accrue_gold(root.ubi, per_team_gold_per_second)
+
+  for force_name, snapshot in pairs(snapshots) do
+    if snapshot.online_player_count > 0 then
+      snapshot.gold_per_second = per_team_gold_per_second
+      if team_payout > 0 then
+        local wallet_id = runtime_state.wallet_id_for_force(force_name)
+        ledger.credit(root.ledger, wallet_id, team_payout, "ubi")
+        trade.mark_orders_for_wallet_dirty(wallet_id)
+        metrics.record_ubi(root.metrics, second, team_payout, nil, force_name)
+      end
+    end
+  end
+
+  runtime.economy_snapshots = snapshots
+  runtime.economy_snapshot = {
+    gold_per_second = per_team_gold_per_second * active_team_count,
+    per_team_gold_per_second = per_team_gold_per_second,
+    active_team_count = active_team_count,
+    ore_per_team_per_minute = ore_per_team_per_minute,
+    recent_raw_ore_per_minute = total_recent_raw_ore_per_minute,
+    breakdown_per_minute = total_breakdown_per_minute,
+  }
 
   metrics.prune(root.metrics, second, constants.metrics.retention_seconds)
   metrics.set_snapshot_counts(

@@ -56,7 +56,7 @@ script.on_event(defines.events.on_tick,function(event)
       entities.register_trade_box(box)
       local arm=entities.register_inserter(incoming)
       arm.owner_player_index=seller
-      entities.set_inserter_min_price(arm,1)
+
       ledger.credit(root.ledger,buyer,10000,"test")
       storage.lines[#storage.lines+1]={source=source,incoming=incoming,box=box,outgoing=outgoing,sink=sink,seller=seller,delay=delay}
     end

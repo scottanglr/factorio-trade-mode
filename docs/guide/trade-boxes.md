@@ -2,19 +2,19 @@
 
 # Trade Boxes And Buy Orders
 
-Trade boxes are the heart of the mod. Each trade box can host one live buy order at a time, and that order defines what the box will pay for.
+Each Trade Box can host one buy order per item type, with its own price and status.
 
 ## What A Trade Box Does
 
-- Buys exactly one chosen item at a chosen unit price.
-- Filters its inventory to match the current order item.
+- Buys listed items at their respective prices.
+- Reserves inventory slots for each requested item.
 - Pays suppliers automatically when valid deliveries arrive.
 - Exposes a map tag for active orders when chart tags are enabled.
 - Sends a one-time notification to the order creator when the first valid supplier starts filling that order.
 
 ## Creating Or Updating An Order
 
-The trade-box side panel lets you:
+Open the trade box in person or from remote view to show its trade panel. The panel lets you:
 
 - Choose the item.
 - Enter the price.
@@ -22,6 +22,21 @@ The trade-box side panel lets you:
 - Save the order.
 
 Saving an existing order updates it in place. Saving a new order creates a new live order for that box.
+Use **Add item** to create another order and click a listing to edit, pause, or cancel it.
+
+## Sell Chests
+
+Craft and place a **Sell Chest**, choose an item, and click **List item**. Enter a quantity and click **Stock**, or feed goods into it with an inserter. Click **Edit** on a listing to change its price.
+
+In the Market, **Buy goods** groups shops by item and shows the cheapest stocked offer first. **Supply orders** shows the highest active offer first for each item. Click a charted location to view the chest on the map.
+
+Open a shop within reach, choose a quantity and check the total on the purchase button. **Max** fills in the largest quantity your team can afford that fits in your inventory and is in stock. Click **Buy** to transfer the goods and gold.
+
+Open a buyer's inserter and click **Set filter and accept** on each item it should buy. The current price becomes that item's maximum. Lower prices apply automatically. For a higher price, click **Accept price**. Use **Stop** to clear an item's approval. The shop lists normal-quality goods. The owning team can take its own stock for free and can mine the chest once it is empty.
+
+## Sink Chests
+
+Choose an item in **Check payout** to preview its value for one item or a full stack, rounded down to whole gold. Put goods into a **Sink Chest** by hand or with an inserter. The chest consumes goods with a suggested price and credits its team at one third of RRP by default. Fractional gold carries forward per team. Items without a suggested price stay in the chest. Admins can change the payout under per-map mod settings.
 
 Suggested prices include ingredient value and a recipe-energy surcharge derived from coal value.
 
@@ -57,18 +72,14 @@ If the delivery can be matched to the player who inserted the items, that player
 Automated deliveries are built around nearby inserters feeding the box.
 
 - The mod tracks inserters around the box.
-- Each inserter must have a minimum acceptable unit price configured before it will auto-sell.
+- An inserter facing the box automatically takes its current offer as its minimum, or takes its first offer if the box has no buy order yet.
 - It tries to identify which inserter supplied the incoming stack.
 - The inserter owner receives the payout when the delivery settles.
 - The inserter can also accumulate lifetime payout stats.
 
-### Inserter Supplier Floor Price
+### Accepting A Changed Offer
 
-Inserter minimum acceptable price is the supplier-side anti-tamper guard:
-
-- If an order price is below the inserter minimum, the inserter is script-disabled for that order.
-- The inserter can still finish an already in-flight stack if that stack was locked at a valid pickup price.
-- Clearing the inserter minimum disables auto-selling for that inserter until a minimum is set again.
+Offers at or above the accepted minimum trade automatically at the current price. If an offer drops below the minimum, open the inserter in person or from remote view and click **Accept new price** to set the lower minimum and resume deliveries. A stack already in flight keeps its locked price.
 
 ## Affordability Protection
 
@@ -83,9 +94,9 @@ The mod tries to stop automated over-delivery before it happens:
 
 To prevent buyer-side mid-delivery price tampering:
 
-- Inserter deliveries lock unit price from the pickup/in-flight observation, not from the later order edit value.
+- Inserter deliveries lock the unit price when the mod observes the stack on the arm.
 - Settlement for that delivery uses the locked unit price.
-- Order edits still apply to future deliveries.
+- New deliveries use the current offer when it meets the inserter's accepted minimum.
 
 ## Refund Behavior
 
@@ -110,6 +121,7 @@ The side panel shows:
 Active orders can appear as chart tags on the map:
 
 - The tag shows the requested item and the unit price.
+- Each team can see active orders from any team once it charts the box's location.
 - Only active orders get tags.
 - Paused or cancelled orders do not stay tagged.
 - Chart-tag visibility is controlled by a runtime-global setting.

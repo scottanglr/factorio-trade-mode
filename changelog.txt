@@ -1,4 +1,15 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.4.0
+Date: 2026-12-04
+  Features:
+    - Trade Boxes can now manage buy orders for multiple items.
+    - Added Sell Chests with manual checkout and inserter purchases.
+    - Added Sink Chests that buy and consume goods at a configurable fraction of their suggested price.
+    - Added inserter price approval prompts and diagnostics for stalled deliveries.
+  Changes:
+    - Expanded the market and economy panels to show sell listings, purchases, sink payouts, and ore consumption.
+    - The default base UBI rate is now zero. Ore throughput continues to contribute to UBI.
+---------------------------------------------------------------------------------------------------
 Version: 0.3.0
 Date: 2026-12-02
   Bugfixes:

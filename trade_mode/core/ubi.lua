@@ -163,15 +163,23 @@ function ubi.split_evenly(state, total_amount, player_ids)
   return payouts
 end
 
-function ubi.plan_distribution(state, config, recent_raw_ore_per_minute, player_ids)
+function ubi.accrue_gold(state, gold_per_second)
   ensure_state(state)
+  if state.fractional_bank ~= state.fractional_bank or math.abs(state.fractional_bank) == math.huge then
+    state.fractional_bank = 0
+  end
+  state.fractional_bank = state.fractional_bank + gold_per_second
+  -- Avoid delaying a whole-gold payout when decimal accumulation falls just below it.
+  local creditable_amount = math.floor(state.fractional_bank + 1e-9)
+  state.fractional_bank = math.max(0, state.fractional_bank - creditable_amount)
+  return creditable_amount
+end
+
+function ubi.plan_distribution(state, config, recent_raw_ore_per_minute, player_ids)
   local player_count = #player_ids
   local raw_gold_per_second, ore_per_player_per_minute, per_player_gold_per_second =
     ubi.compute_team_gold_per_second(config, recent_raw_ore_per_minute, player_count)
-  if state.fractional_bank ~= state.fractional_bank or math.abs(state.fractional_bank) == math.huge then state.fractional_bank = 0 end
-  state.fractional_bank = state.fractional_bank + raw_gold_per_second
-  local creditable_amount = math.floor(state.fractional_bank)
-  state.fractional_bank = state.fractional_bank - creditable_amount
+  local creditable_amount = ubi.accrue_gold(state, raw_gold_per_second)
 
   return {
     raw_gold_per_second = raw_gold_per_second,

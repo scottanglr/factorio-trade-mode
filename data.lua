@@ -1,5 +1,6 @@
 require("prototypes.item")
 require("prototypes.entity")
 require("prototypes.recipe")
+require("prototypes.market-chests")
 require("prototypes.custom_input")
 require("prototypes.shortcut")
