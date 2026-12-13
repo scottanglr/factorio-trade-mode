@@ -36,7 +36,7 @@ Open a buyer's inserter and click **Set filter and accept** on each item it shou
 
 ## Sink Chests
 
-Choose an item in **Check payout** to preview its value for one item or a full stack, rounded down to whole gold. Put goods into a **Sink Chest** by hand or with an inserter. The chest consumes goods with a suggested price and credits its team at one third of RRP by default. Fractional gold carries forward per team. Items without a suggested price stay in the chest. Admins can change the payout under per-map mod settings.
+Choose an item in **Check payout** to preview its value for one item or a full stack. Put goods into a **Sink Chest** by hand or with an inserter. The chest consumes goods with a suggested price and credits its team at 10% of RRP by default. Fractional gold carries forward per team. Items without a suggested price stay in the chest. Admins can change the payout under per-map mod settings.
 
 Suggested prices include ingredient value and a recipe-energy surcharge derived from coal value.
 

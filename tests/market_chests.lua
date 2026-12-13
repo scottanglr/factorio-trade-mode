@@ -63,7 +63,7 @@ local function check_team_graphs(player)
   end
   assert(total("sales", 1) == 0 and total("sales", 2) == 20, "seller receipts")
   assert(total("purchases", 1) == 20 and total("purchases", 2) == 0, "buyer spending")
-  assert(total("sink", 2) == 14 and total("income", 2) == 34 + total("ubi", 2), "gross income")
+  assert(total("sink", 2) == 4 and total("income", 2) == 24 + total("ubi", 2), "gross income")
   press(seller_button)
   gui.refresh_main(player)
   assert(not seller_button.toggled and not field(screen, "teams_sales_1").legend.total2)
@@ -236,8 +236,14 @@ local function setup(player)
   gui.handle_elem_changed({player_index = player.index, element = preview.trade_sink_item})
   local quote = preview.preview.caption[2]
   assert(quote[1] == "trade-mode.sink-quote" and tonumber(quote[2]) == 14, helpers.table_to_json(quote))
-  assert(tonumber(quote[3]) == 4.67 and tonumber(quote[5]) == 466.67, helpers.table_to_json(quote))
-  assert(tonumber(preview.info.caption[2]) == 33.33, helpers.table_to_json(preview.info.caption))
+  assert(tonumber(quote[3]) == 1.4 and tonumber(quote[5]) == 140, helpers.table_to_json(quote))
+  assert(tonumber(preview.info.caption[2]) == 10, helpers.table_to_json(preview.info.caption))
+  local default_rate = shops.rate()
+  settings.global["trade-mode-sink-rate"] = {value = 0.25}
+  gui.refresh_context_panels(player)
+  local custom_quote = preview.preview.caption[2]
+  settings.global["trade-mode-sink-rate"] = {value = default_rate}
+  assert(tonumber(custom_quote[3]) == 3.5 and tonumber(custom_quote[5]) == 350, helpers.table_to_json(custom_quote))
   assert(sink.get_item_count("iron-plate") == 0)
   player.opened = nil
   local output = place("steel-chest", 2, 0, buyer)
@@ -346,13 +352,13 @@ function tests.step()
   local iron_order = orders.get_by_box_id(root.orders, t.box.unit_number, "iron-plate")
   local copper_order = orders.get_by_box_id(root.orders, t.box.unit_number, "copper-plate")
   if not t.repriced and copper == 3 then
-    assert(t.chest.get_item_count("iron-plate") == 3 and buyer == 2 and seller == 28)
+    assert(t.chest.get_item_count("iron-plate") == 3 and buyer == 2 and seller == 18)
     ledger.credit(root.ledger, t.buyer, 4, "test")
     shops.book(player.force).buy["copper-plate"] = nil
     shops.book(player.force).buy["iron-plate"] = 6
     t.repriced = true
   elseif not t.delivery and t.output.get_item_count("iron-plate") == 1 then
-    assert(buyer == 0 and seller == 34)
+    assert(buyer == 0 and seller == 24)
     t.arm.destroy({raise_destroy = true})
     ledger.credit(root.ledger, t.buyer, 20, "test")
     local arm = t.box.surface.create_entity({name = "burner-inserter", position = {3.5, 0.5},

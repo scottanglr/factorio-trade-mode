@@ -4,7 +4,7 @@ Trade-focused multiplayer economy for Factorio 2.1, with or without Space Age:
 
 - Team-wide Buy For limits and Sell For prices
 - Optional shops on ordinary chests and stationary cargo wagons
-- Sink Chests that consume priced goods and pay one third of RRP by default
+- Sink Chests that consume priced goods and pay 10% of RRP by default
 - Global contracts with assign/unassign and creator-authorized payout
 - Team-shared force wallets that still allow cross-team trading
 - Automatic payment at pickup, subject to team limits and available funds

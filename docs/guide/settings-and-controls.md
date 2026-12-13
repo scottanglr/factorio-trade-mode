@@ -25,7 +25,7 @@ This keeps most of the mod's UI close to the entity you are working with.
 ## Runtime Setting
 
 - **Show Trade Box Chart Tags** displays chests with active buy orders on every team's map where charted.
-- **Sink payout as a fraction of RRP** sets the server-wide payout for goods consumed by Sink Chests. It defaults to one third. A value of 0 pauses consumption.
+- **Sink payout as a fraction of RRP** sets the server-wide payout for goods consumed by Sink Chests. It defaults to 0.1 (10% of RRP). A value of 0 pauses consumption.
 
 ## Important Setting Scope
 

@@ -3,7 +3,7 @@ data:extend({
     type = "double-setting",
     name = "trade-mode-sink-rate",
     setting_type = "runtime-global",
-    default_value = 1 / 3,
+    default_value = 0.1,
     minimum_value = 0,
     maximum_value = 1,
     order = "b",
