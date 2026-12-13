@@ -1,4 +1,22 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.5.2
+Date: 2026-12-10
+  Bugfixes:
+    - Show the trading checkbox beside the cargo wagon inventory.
+---------------------------------------------------------------------------------------------------
+Version: 0.5.1
+Date: 2026-12-09
+  Optimisations:
+    - Index inserter pickup tiles and refresh nearby connections when containers change or wagons stop.
+    - Spread fallback checks across 600 ticks instead of checking every inserter every tick.
+---------------------------------------------------------------------------------------------------
+Version: 0.5.0
+Date: 2026-12-09
+  Changes:
+    - Set team prices in Buy For and Sell For. Enable sales on ordinary chests and cargo wagons.
+    - Pay at pickup and browse team demand in Wanted. Retired dedicated trading chest recipes.
+    - Added sink deposit history, fractional quotes and payout feedback. Start a new game.
+---------------------------------------------------------------------------------------------------
 Version: 0.4.0
 Date: 2026-12-04
   Features:

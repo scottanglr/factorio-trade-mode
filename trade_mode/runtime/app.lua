@@ -11,12 +11,15 @@ local notifications = require("trade_mode.runtime.notifications")
 local orders = require("trade_mode.core.orders")
 local runtime_state = require("trade_mode.runtime.state")
 local shops = require("trade_mode.runtime.shops")
+local pickups = require("trade_mode.runtime.pickups")
 local shop_gui = require("trade_mode.runtime.shop_gui")
 local trade = require("trade_mode.runtime.trade")
 local util = require("trade_mode.core.util")
+local wallet_api = require("trade_mode.runtime.wallet_api")
 local coverage_ok, coverage = pcall(require, "tests.coverage")
 local has_market_tests, market_tests = pcall(require, "tests.market_chests")
 local has_tracking_tests, tracking_tests = pcall(require, "tests.inserter_tracking")
+local has_wallet_tests, wallet_tests = pcall(require, "tests.wallet_api")
 if not coverage_ok then coverage = {finish = function() return {available = false} end} end
 
 local app = {}
@@ -27,10 +30,11 @@ end
 
 local function scan_existing_trade_boxes()
   for _, surface in pairs(game.surfaces) do
-    for _, entity in pairs(surface.find_entities_filtered({name = {shops.sell, shops.sink}})) do
+    for _, entity in pairs(surface.find_entities_filtered({name = shops.sink})) do
       shops.register(entity)
     end
-    for _, entity in pairs(surface.find_entities_filtered({name = constants.entity_name})) do
+    local legacy = prototypes.entity[constants.entity_name] and surface.find_entities_filtered({name = constants.entity_name}) or {}
+    for _, entity in pairs(legacy) do
       local box = entities.register_trade_box(entity)
       if box then entities.initialize_box_inserter_prices(box) end
     end
@@ -66,6 +70,7 @@ local function handle_built_entity(event)
     return
   end
 
+  pickups.changed(entity)
   if entity.name == shops.sell or entity.name == shops.sink then
     shops.register(entity)
   elseif entity.name == constants.entity_name then
@@ -137,6 +142,7 @@ local function handle_inserter_reconfigured(event)
     return
   end
 
+  pickups.changed(entity)
   local record = entities.register_inserter(entity)
   local previous_pending_box_id = record and record.pending_box_id or nil
   local previous_budget_box_id = record and record.budget_box_id or nil
@@ -213,11 +219,29 @@ end
 local function handle_forces_merged(event)
   if event and event.source_name and event.destination and event.destination.valid then
     runtime_state.merge_force_wallets(event.source_name, event.destination.name)
+    runtime_state.runtime().pickup_index = nil
     entities.refresh_all_tags()
   end
 end
 
+local function handle_force_friends_changed(event)
+  local runtime = runtime_state.runtime()
+  runtime.pickup_index = nil
+  shops.guard_selection()
+  if event.added then return end
+  for _, player in pairs(event.other_force.connected_players) do
+    local opened = player.opened
+    if (type(opened) == "table" or type(opened) == "userdata") and opened.valid
+      and opened.object_name == "LuaEntity" and shops.container(opened)
+      and opened.force == event.force and not runtime.market_chests[opened.unit_number]
+      and not shops.can_use_inventory(opened, player.force) then
+      player.opened = nil
+    end
+  end
+end
+
 local function handle_selected_entity_changed(event)
+  shops.guard_selection()
   local player = game.players[event.player_index]
   gui.refresh_context_panels(player)
 end
@@ -225,8 +249,11 @@ end
 local function handle_gui_opened(event)
   local player = game.players[event.player_index]
   local entity = event.entity
-  if entity and entity.valid and entity.name == shops.sell then
+  if shops.container(entity) and runtime_state.runtime().market_chests[entity.unit_number] then
     shop_gui.open(player, shops.register(entity))
+    return
+  elseif shops.container(entity) and not shops.can_use_inventory(entity, player.force) then
+    player.opened = nil
     return
   elseif entity and entity.valid and entity.name == constants.entity_name then
     entities.register_trade_box(entity)
@@ -371,9 +398,8 @@ local function handle_runtime_mod_setting_changed(event)
 end
 
 local tracked_entity_filters = {
-  {filter = "name", name = constants.entity_name},
-  {filter = "name", name = shops.sell},
-  {filter = "name", name = shops.sink},
+  {filter = "type", type = "container"},
+  {filter = "type", type = "cargo-wagon"},
   {filter = "type", type = "inserter"},
 }
 
@@ -381,6 +407,7 @@ local function add_remote_interface()
   remote.add_interface(constants.mod_name, {
     test_market_chests = has_market_tests and market_tests.step or nil,
     test_inserter_tracking = has_tracking_tests and tracking_tests.run or nil,
+    test_wallet_api = has_wallet_tests and wallet_tests.run or nil,
     state_snapshot = function()
       local state = runtime_state.root()
       local balances = {}
@@ -1248,6 +1275,7 @@ end
 function app.register()
   commands_runtime.register()
   add_remote_interface()
+  wallet_api.register()
 
   script.on_init(function()
     runtime_state.initialize()
@@ -1262,6 +1290,7 @@ function app.register()
 
   script.on_configuration_changed(function()
     runtime_state.initialize()
+    runtime_state.runtime().pickup_index = nil
     entities.prune_invalid_records()
     entities.refresh_inserters_on_configuration_change()
     charts_runtime.initialize()
@@ -1289,12 +1318,15 @@ function app.register()
   script.on_event(defines.events.on_player_joined_game, handle_player_joined)
   script.on_event(defines.events.on_player_changed_force, handle_player_changed_force)
   script.on_event(defines.events.on_force_created, handle_force_created)
+  script.on_event(defines.events.on_force_friends_changed, handle_force_friends_changed)
   script.on_event(defines.events.on_forces_merged, handle_forces_merged)
   script.on_event(defines.events.on_entity_cloned, function(event)
     local entity = event.destination
     if entity and entity.valid and entity.type == "inserter" then
       local source = event.source
       local source_record = source and source.valid and runtime_state.runtime().inserters[util.id_key(source.unit_number)]
+      local connection = source and source.valid and runtime_state.runtime().shop_arms[source.unit_number]
+      if connection and connection.blocked then entity.disabled_by_script = false end
       if source_record and source_record.budget_applied then
         entity.disabled_by_script = source_record.original_disabled_by_script or false
         entity.inserter_stack_size_override = source_record.original_stack_override or 0
@@ -1320,13 +1352,39 @@ function app.register()
     if not entity or not entity.valid then return end
     if entity.type == "inserter" then
       handle_inserter_reconfigured(event)
-    elseif entity.name == constants.entity_name then
-      trade.mark_box_dirty(entity.unit_number)
+    else
+      pickups.changed(entity)
+      if entity.name == constants.entity_name then trade.mark_box_dirty(entity.unit_number) end
     end
   end, tracked_entity_filters)
   script.on_event(defines.events.on_selected_entity_changed, handle_selected_entity_changed)
   script.on_event(defines.events.on_gui_opened, handle_gui_opened)
   script.on_event(defines.events.on_gui_closed, handle_gui_closed)
+  script.on_event(defines.events.on_gui_checked_state_changed, function(event)
+    local control = event.element
+    if control.name ~= "trade_enabled" then return end
+    local player = game.get_player(event.player_index)
+    local shop = runtime_state.runtime().market_chests[control.tags.unit]
+    local e = shop and shop.entity or player.opened
+    if not e or not e.valid or e.object_name ~= "LuaEntity" or not shops.container(e)
+      or e.unit_number ~= control.tags.unit or e.force ~= player.force or not player.can_reach_entity(e) then
+      control.state = shop ~= nil
+      return
+    end
+    if control.state then
+      for _, viewer in pairs(game.connected_players) do
+        if viewer.opened == e then viewer.opened = nil end
+      end
+      shop_gui.open(player, shops.register(e))
+    elseif shop then
+      runtime_state.runtime().market_chests[e.unit_number] = nil
+      e.operable = true
+      e.minable_flag = shop.was_minable ~= false
+      shops.guard_selection()
+      shop_gui.close(player)
+      player.opened = e
+    end
+  end)
   script.on_event(defines.events.on_gui_click, gui.handle_click)
   script.on_event(defines.events.on_gui_selected_tab_changed, gui.handle_selected_tab_changed)
   script.on_event(defines.events.on_gui_selection_state_changed, gui.handle_selection_state_changed)
@@ -1337,14 +1395,20 @@ function app.register()
   script.on_event("trade-mode-open-shop", function(event)
     local player = game.get_player(event.player_index)
     local entity = player.selected
-    if entity and entity.valid and entity.name == shops.sell then
+    if shops.container(entity) and runtime_state.runtime().market_chests[entity.unit_number] then
       shop_gui.open(player, shops.register(entity))
     end
   end)
   script.on_event(defines.events.on_chunk_charted, handle_chunk_charted)
   script.on_event(defines.events.on_runtime_mod_setting_changed, handle_runtime_mod_setting_changed)
-  script.on_event(defines.events.on_player_dropped_item_into_entity, trade.handle_player_drop_into_entity)
-  script.on_event(defines.events.on_player_fast_transferred, trade.handle_player_fast_transfer)
+  script.on_event(defines.events.on_player_dropped_item_into_entity, function(event)
+    shops.deposit(event)
+    trade.handle_player_drop_into_entity(event)
+  end)
+  script.on_event(defines.events.on_player_fast_transferred, function(event)
+    if event.from_player then shops.deposit(event) end
+    trade.handle_player_fast_transfer(event)
+  end)
   script.on_event({defines.events.on_player_main_inventory_changed, defines.events.on_player_cursor_stack_changed}, function(event)
     trade.note_inventory_change(event.player_index, event.tick)
   end)

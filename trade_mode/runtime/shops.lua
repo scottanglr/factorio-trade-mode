@@ -2,29 +2,82 @@ local ledger = require("trade_mode.core.ledger")
 local metrics = require("trade_mode.core.metrics")
 local util = require("trade_mode.core.util")
 local state = require("trade_mode.runtime.state")
+local pickups = require("trade_mode.runtime.pickups")
 local trade = require("trade_mode.runtime.trade")
 local prices = require("trade_mode.suggested-prices-config")
 
 local shops = {sell = "trade-sell-chest", sink = "trade-sink-chest"}
 
+function shops.book(force)
+  local runtime = state.runtime()
+  runtime.price_books = runtime.price_books or {}
+  local books = runtime.price_books
+  books[force.index] = books[force.index] or {buy = {}, sell = {}, sellers = {}}
+  return books[force.index]
+end
+
+function shops.container(e)
+  return e and e.valid and (e.type=="container" or e.type=="cargo-wagon") and e.name~=shops.sink and e.name~="trade-box"
+end
+
+function shops.inventory(e)
+  return e.get_inventory(e.type=="cargo-wagon" and defines.inventory.cargo_wagon or defines.inventory.chest)
+end
+
+function shops.can_use_inventory(entity, force)
+  return entity.force == force or entity.force.is_friend(force)
+end
+
+-- Fast transfer runs before its notification. Lock the native interaction while
+-- a non-friendly player targets private stock, and restore only locks we acquired.
+function shops.guard_selection()
+  local runtime = state.runtime()
+  local locks = runtime.selection_locks or {}
+  local selected = {}
+  for _, player in pairs(game.connected_players) do
+    local e = player.selected
+    if shops.container(e) and not runtime.market_chests[e.unit_number] and not shops.can_use_inventory(e, player.force) then
+      local id = e.unit_number
+      selected[id] = true
+      if e.operable then
+        locks[id] = e
+        e.operable = false
+      end
+    end
+  end
+  for id, e in pairs(locks) do
+    if not selected[id] then
+      if e.valid and not runtime.market_chests[id] then e.operable = true end
+      locks[id] = nil
+    end
+  end
+  runtime.selection_locks = locks
+end
+
 function shops.register(entity)
   local chests = state.runtime().market_chests
   local id = entity.unit_number
+  if not chests[id] then pickups.changed(entity) end
   local shop = chests[id] or {entity = entity, prices = {}, sellers = {}, paid = 0}
   chests[id] = shop
   -- Direct transfers would bypass checkout. The shop opens through the normal open control.
-  if entity.name == shops.sell then
+  if entity.name ~= shops.sink then
+    local book = shops.book(entity.force)
+    shop.prices, shop.sellers = book.sell, book.sellers
+    if shop.was_minable == nil then shop.was_minable = entity.minable_flag end
     entity.operable = false
-    entity.minable_flag = entity.get_inventory(defines.inventory.chest).is_empty()
+    entity.minable_flag = shop.was_minable ~= false and shops.inventory(entity).is_empty()
   end
   return shop
 end
 
+local function source(arm)
+  return arm.pickup_target or arm.surface.find_entities_filtered{position=arm.pickup_position,type={"container","cargo-wagon"},limit=1}[1]
+end
+
 function shops.at_pickup(arm)
-  local target = arm.pickup_target
-  if target and target.valid and target.name ~= shops.sell then return nil end
-  local chest = arm.surface.find_entity(shops.sell, arm.pickup_position)
-  return chest and state.runtime().market_chests[chest.unit_number]
+  local e=source(arm)
+  if shops.container(e) then return state.runtime().market_chests[e.unit_number] end
 end
 
 function shops.rate()
@@ -39,13 +92,17 @@ local function consume(shop)
   local chest = shop.entity
   local wallet = state.wallet_id_for_force(chest.force.name)
   local rate = shops.rate()
-  local inventory = chest.get_inventory(defines.inventory.chest)
+  local inventory = shops.inventory(chest)
   if not wallet or rate == 0 or inventory.is_empty() then return end
   local value = 0
   for slot = 1, #inventory do
     local stack = inventory[slot]
     if stack.valid_for_read and prices[stack.name] then
-      value = value + prices[stack.name] * stack.count
+      local amount = prices[stack.name] * stack.count
+      value = value + amount
+      shop.history = shop.history or {}
+      table.insert(shop.history, 1, string.format("[item=%s] × %d     %.2f gold", stack.name, stack.count, amount * rate))
+      shop.history[6] = nil
       stack.clear()
     end
   end
@@ -59,8 +116,18 @@ local function consume(shop)
     ledger.credit(state.root().ledger, wallet, gold, "sink")
     metrics.record_team_amount(state.root().metrics, "sink", state.current_second(), chest.force.name, gold)
     shop.paid = shop.paid + gold
+    for _, player in pairs(chest.force.connected_players) do
+      if player.opened == chest then
+        player.create_local_flying_text{position = chest.position, text = "+" .. gold .. " gold", color = {1, 0.8, 0.2}}
+      end
+    end
     trade.mark_orders_for_wallet_dirty(wallet)
   end
+end
+
+function shops.deposit(event)
+  local e = event.entity
+  if e and e.valid and e.name == shops.sink then consume(shops.register(e)) end
 end
 
 function shops.set_price(shop, player, item, price)
@@ -94,7 +161,7 @@ function shops.stock(shop, player, item, count)
   if player.force ~= shop.entity.force or not in_reach(player, shop.entity) then return 0 end
   local inventory = player.get_main_inventory()
   if not inventory or not util.is_positive_integer(count) then return 0 end
-  local target = shop.entity.get_inventory(defines.inventory.chest)
+  local target = shops.inventory(shop.entity)
   local moved = 0
   for i = 1, #inventory do
     local stack = inventory[i]
@@ -109,6 +176,7 @@ end
 
 local function checkout(shop, force, actor, item, quality, requested, expected, inventory, hand)
   local chest = shop.entity
+  if state.runtime().market_chests[chest.unit_number] ~= shop or (chest.type=="cargo-wagon" and chest.speed~=0) then return 0,"unavailable" end
   local owner = chest.force == force
   local price = shop.prices[item]
   if not owner and (quality ~= "normal" or not price or price ~= expected) then return 0, "price-changed" end
@@ -123,7 +191,7 @@ local function checkout(shop, force, actor, item, quality, requested, expected, 
     requested = math.min(requested, affordable)
     if requested == 0 then return 0, "no-gold" end
   end
-  local stock = chest.get_inventory(defines.inventory.chest)
+  local stock = shops.inventory(chest)
   local moved = 0
   for slot = 1, #stock do
     local stack = stock[slot]
@@ -133,7 +201,7 @@ local function checkout(shop, force, actor, item, quality, requested, expected, 
     end
   end
   if moved == 0 then return 0, "unavailable" end
-  chest.minable_flag = stock.is_empty()
+  chest.minable_flag = shop.was_minable ~= false and stock.is_empty()
   if not owner then
     local total = moved * price
     -- No other script can spend from this wallet between the balance check and transfer.
@@ -199,19 +267,28 @@ end
 local function supply_arm(shop, approval)
   local arm = approval.arm
   if arm.held_stack.valid_for_read or not arm.active or arm.disabled_by_script or arm.disabled_by_control_behavior
-    or not arm.use_filters or arm.inserter_filter_mode ~= "whitelist" then return end
-  local status = arm.status
-  if status ~= defines.entity_status.waiting_for_source_items and status ~= defines.entity_status.normal
-    and status ~= defines.entity_status.working then return end
-  local hand, pickup = arm.held_stack_position, arm.pickup_position
-  if math.abs(hand.x - pickup.x) > 0.25 or math.abs(hand.y - pickup.y) > 0.25 then return end
-  local slots = arm.filter_slot_count
+    then return end
+  if arm.energy <= 0 and not (arm.burner and (arm.burner.remaining_burning_fuel > 0 or not arm.get_fuel_inventory().is_empty())) then return end
+  local candidates = {}
+  local filters = {}
+  if arm.use_filters then
+    for i = 1, arm.filter_slot_count do
+      local f = arm.get_filter(i)
+      if f and (not f.quality or f.quality == "normal") then filters[f.name] = true end
+    end
+  end
+  for name in pairs(approval.prices) do
+    if not arm.use_filters or (filters[name] == true) == (arm.inserter_filter_mode == "whitelist") then
+      candidates[#candidates + 1] = name
+    end
+  end
+  table.sort(candidates)
+  local slots = #candidates
   for offset = 0, slots - 1 do
     local slot = (approval.next_slot - 1 + offset) % slots + 1
-    local filter = arm.get_filter(slot)
-    local item = filter and filter.name
+    local item = candidates[slot]
     local price, limit = shop.prices[item], approval.prices[item]
-    if price and limit and price <= limit and (not filter.quality or filter.quality == "normal") then
+    if price and limit and price <= limit then
       local target = arm.drop_target
       if not target or target.type == "transport-belt" or target.type == "underground-belt"
         or target.type == "splitter" or target.can_insert({name = item, count = 1}) then
@@ -229,24 +306,71 @@ end
 function shops.tick(tick)
   local runtime = state.runtime()
   if tick % 15 == 0 then
+    shops.guard_selection()
     for id, shop in pairs(runtime.market_chests) do
       if not shop.entity.valid then
         runtime.market_chests[id] = nil
       elseif shop.entity.name == shops.sink then
         consume(shop)
       else
-        local empty = shop.entity.get_inventory(defines.inventory.chest).is_empty()
+        local empty = shop.was_minable ~= false and shops.inventory(shop.entity).is_empty()
         if shop.entity.minable_flag ~= empty then shop.entity.minable_flag = empty end
       end
     end
   end
-  for id, approval in pairs(runtime.shop_arms) do
-    local shop = runtime.market_chests[approval.chest]
-    local arm = approval.arm
-    if not shop or not shop.entity.valid or not arm.valid or arm.force.index ~= approval.force or shops.at_pickup(arm) ~= shop then
-      runtime.shop_arms[id] = nil
+  local pending = pickups.pending(runtime, tick)
+  for id, entry in pairs(runtime.shop_arms) do
+    if pending[id] then entry.target = nil else pending[id] = entry.arm end
+  end
+  for id, arm in pairs(pending) do
+    if arm.valid then
+      local entry = runtime.shop_arms[id]
+      local target = entry and entry.target
+      if target and target.valid then
+        -- Native pickup_target can be nil across forces. Reuse the resolved
+        -- source until an event, movement or the staggered audit invalidates it.
+        local pickup = arm.pickup_position
+        if pickup.x ~= entry.pickup_x or pickup.y ~= entry.pickup_y then
+          pickups.changed(arm)
+          target = nil
+        else
+          local pos = target.position
+          if pos.x ~= entry.x or pos.y ~= entry.y or target.surface ~= arm.surface then target = nil end
+        end
+      else
+        target = nil
+      end
+      target = arm.pickup_target or target or source(arm)
+      local container = shops.container(target)
+      local shop = container and runtime.market_chests[target.unit_number]
+      if container and target.force ~= arm.force and (shop or not shops.can_use_inventory(target, arm.force))
+        and (target.type ~= "cargo-wagon" or target.speed == 0) then
+        entry = entry or {next_slot=1}
+        runtime.shop_arms[id] = entry
+        if entry.target ~= target then
+          local pos, pickup = target.position, arm.pickup_position
+          entry.target, entry.x, entry.y = target, pos.x, pos.y
+          entry.pickup_x, entry.pickup_y = pickup.x, pickup.y
+        end
+        entry.arm, entry.force, entry.chest = arm, arm.force.index, target.unit_number
+        entry.prices = shops.book(arm.force).buy
+        if shop and next(entry.prices) then
+          if entry.blocked then
+            arm.disabled_by_script = false
+            entry.blocked = false
+          end
+          supply_arm(shop, entry)
+        end
+        if not arm.held_stack.valid_for_read and not arm.disabled_by_script then
+          arm.disabled_by_script = true
+          entry.blocked = true
+        end
+      else
+        if entry and entry.blocked then arm.disabled_by_script = false end
+        runtime.shop_arms[id] = nil
+      end
     else
-      supply_arm(shop, approval)
+      runtime.shop_arms[id] = nil
     end
   end
 end

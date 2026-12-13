@@ -2,12 +2,12 @@
 
 Trade-focused multiplayer economy for Factorio 2.1, with or without Space Age:
 
-- Multi-item Trade Boxes that settle buy orders automatically
-- Multi-item Sell Chests with hand checkout and inserter purchases
-- Sink Chests that consume goods and pay one third of their suggested price by default
+- Team-wide Buy For limits and Sell For prices
+- Optional shops on ordinary chests and stationary cargo wagons
+- Sink Chests that consume priced goods and pay one third of RRP by default
 - Global contracts with assign/unassign and creator-authorized payout
 - Team-shared force wallets that still allow cross-team trading
-- Automatic inserter price acceptance at setup, with approval for offers below the accepted minimum and locked prices for deliveries in flight
+- Automatic payment at pickup, subject to team limits and available funds
 - UBI tied to recent raw ore throughput, with a default base rate of zero
 - Admin observability commands for money flow, UBI, orders, and contracts
 - Inserter lifetime payout tracking with player-facing stats
@@ -34,20 +34,19 @@ The GitHub release workflow builds each pushed commit into its own folder inside
 
 ## For Players
 
-### What this mod adds
+### Trading in 0.5
 
-- `Trade Box`: a dedicated chest for buy orders and tracked deliveries.
-- Global market panel for buy orders and Sell Chest listings.
-- Global contracts panel for assign/unassign/payout flows.
-- Economy panel showing trade and UBI activity.
-- Optional chart tags for active trade boxes.
+Start a new game. Old orders and saves are not migrated.
 
-### Basic use
+1. Open Economy and choose **Sell For**. Select an item, enter a unit price or use RRP, then save. Prices apply across the team.
+2. Open an ordinary chest or cargo wagon and tick **Allow other teams to purchase**. Stock it through the shop controls or with inserters. Untick the box to restore the ordinary inventory interface.
+3. Browse stocked locations in **Market**. Nearby buyers can choose a quantity and pay the displayed total without a standing buy limit. Only normal-quality items are listed.
+4. For automation, add an item and maximum price under **Buy For**. A buyer-owned inserter pays the asking price at pickup when affordable and within that limit. Same-team transfers are free. Stop wagons before trading.
+5. **Wanted** shows team purchase limits. A limit does not reserve money or place a delivery order.
 
-1. Craft and place a `Trade Box`.
-2. Open it and set a price for each requested item. Click **Add item** to create another order.
-3. Other players can deliver manually or by inserter. In the inserter panel, **Set filter and accept** selects an item and records the current minimum or maximum price.
-4. The configured buyer pays automatically when the delivery settles.
+Friendly teams can open, fast-transfer items, and use inserters with each other's unlisted chests and cargo wagons. Other player teams need an enabled shop to buy stock.
+
+Deposit goods into a **Sink Chest** by hand or inserter. The chest owner's team receives the payout. Items without an RRP stay in the chest. Fractional gold carries across the team's sinks.
 
 ### Opening the main panel
 
@@ -69,6 +68,7 @@ The GitHub release workflow builds each pushed commit into its own folder inside
 - [Architecture Notes](docs/architecture.md)
 - [Factorio API Notes](docs/factorio-api-notes.md)
 - [Test Scenarios](docs/test-scenarios.md)
+- [Wallet API for Other Mods](docs/wallet-api.md)
 
 ## For Modders
 

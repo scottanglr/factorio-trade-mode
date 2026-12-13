@@ -62,7 +62,9 @@ end
 
 local function shop_items(shop, stock, owner)
   local items = {}
-  for name in pairs(shop.prices) do items[name] = true end
+  for name in pairs(shop.prices) do
+    if prototypes.item[name] and stock.get_item_count{name=name,quality="normal"} > 0 then items[name] = true end
+  end
   local extra = {}
   if owner then
     for _, stack in ipairs(stock.get_contents()) do
@@ -109,6 +111,7 @@ local function listing_grid(rows, items, owner)
       buy.style = "confirm_button"
       buy.style.minimal_width = 175
       button(actions, label("max"), "max", {item = item})
+      button(actions, "Stack", "quantity", {item=item,count=prototypes.item[item].stack_size})
     end
   end
   grid.visible = #items > 0
@@ -120,7 +123,7 @@ function panel.refresh(player)
   if not frame then return end
   if not frame.notice then panel.open(player, shop) return end
   local owner = frame.tags.owner
-  local stock = shop.entity.get_inventory(defines.inventory.chest)
+  local stock = shops.inventory(shop.entity)
   local inventory = player.get_main_inventory()
   local nearby = inventory and reachable(player, shop.entity)
   local count = tonumber(frame.quantity.amount.text) or 0
@@ -206,7 +209,7 @@ function panel.open(player, shop, selected)
   frame.style.minimal_width = 610
   local title = frame.add({type = "flow", direction = "horizontal"})
   title.drag_target = frame
-  title.add({type = "label", style = "frame_title", caption = {"", {"entity-name.trade-sell-chest"}, " · ", shop.entity.force.name}}).ignored_by_interaction = true
+  title.add({type = "label", style = "frame_title", caption = {"", shop.entity.localised_name, " · ", shop.entity.force.name}}).ignored_by_interaction = true
   local drag = title.add({type = "empty-widget", style = "draggable_space_header"})
   drag.style.horizontally_stretchable = true
   drag.style.height = 24
@@ -216,6 +219,8 @@ function panel.open(player, shop, selected)
   frame.add({type = "label", name = "balance", style = "bold_label"})
   frame.add({type = "label", caption = format.position(shop.entity)})
   if owner then
+    frame.add{type="checkbox",name="trade_enabled",state=true,caption="Allow other teams to purchase",tags={unit=shop.entity.unit_number}}
+    heading(frame,"global-prices")
     local form = frame.add({type = "flow", name = "form", direction = "horizontal"})
     form.style.vertical_align = "center"
     form.add({type = "choose-elem-button", name = "item", elem_type = "item"}).elem_value = selected
@@ -252,14 +257,14 @@ function panel.offers(filter, player)
   local offers = {}
   for id, shop in pairs(state.runtime().market_chests) do
     local chest = shop.entity
-    if chest.valid and chest.name == shops.sell then
+    if shops.container(chest) then
       if not next(shop.prices) and chest.force == player.force and filter == "" then
         offers[#offers + 1] = {id = id, chest = chest, count = 0}
       end
       for item, price in pairs(shop.prices) do
         if prototypes.item[item] and string.find(item, filter, 1, true) then
-          local count = chest.get_inventory(defines.inventory.chest).get_item_count({name = item, quality = "normal"})
-          offers[#offers + 1] = {id = id, chest = chest, item = item, price = price, count = count}
+          local count = shops.inventory(chest).get_item_count({name = item, quality = "normal"})
+          if count > 0 then offers[#offers + 1] = {id = id, chest = chest, item = item, price = price, count = count} end
         end
       end
     end
@@ -388,14 +393,14 @@ function panel.arm_rows(parent, player, record, box)
     if approval then
       for item in pairs(approval.prices) do available[item] = true end
     end
-    local stock = shop.entity.get_inventory(defines.inventory.chest)
+    local stock = shops.inventory(shop.entity)
     local wallet = state.wallet_id_for_force(arm.force.name)
     local balance = wallet and ledger.get_balance(state.root().ledger, wallet) or 0
     for _, item in ipairs(sorted_items(available)) do
       local price = shop.prices[item]
       local limit = approval and approval.prices[item]
       local _, selected = shops.filter_slot(arm, item)
-      local active = selected and arm.use_filters and arm.inserter_filter_mode == "whitelist" and limit
+      local active = limit and (not arm.use_filters or (selected == true) == (arm.inserter_filter_mode == "whitelist"))
       local status = arm_status(arm, "ready-trade")
       if not price then status = "unlisted"
       elseif limit and price > limit then status = "needs-approval"
@@ -406,7 +411,7 @@ function panel.arm_rows(parent, player, record, box)
       if price and (not active or price > limit) then start = limit and "accept-price" or "set-accept" end
       purchases[#purchases + 1] = {
         item = item, price = price, limit = limit, limit_key = "maximum", status = status,
-        action = "buy-filter", start = start, stop = limit ~= nil,
+        action = "buy-filter", start = nil, stop = false,
         tags = {chest = shop.entity.unit_number, arm = arm.unit_number, item = item, price = price},
       }
     end

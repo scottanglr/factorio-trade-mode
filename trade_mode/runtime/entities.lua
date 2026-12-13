@@ -461,6 +461,7 @@ function entities.find_trade_box_records_near_inserter(inserter)
     {drop.x - 0.6, drop.y - 0.6},
     {drop.x + 0.6, drop.y + 0.6},
   }
+  if not prototypes.entity[constants.entity_name] then return results end
   local found = inserter.surface.find_entities_filtered({area = area, name = constants.entity_name})
   for _, box in ipairs(found) do
     if drops_into_box(inserter, box, box.position) then
@@ -560,6 +561,7 @@ function entities.find_trade_box_records_in_inserter_area(inserter)
     {inserter.position.x - 2, inserter.position.y - 2},
     {inserter.position.x + 2, inserter.position.y + 2},
   }
+  if not prototypes.entity[constants.entity_name] then return results end
   local found = inserter.surface.find_entities_filtered({area = area, name = constants.entity_name})
   for _, box in ipairs(found) do
     results[#results + 1] = ensure_box_record(box)

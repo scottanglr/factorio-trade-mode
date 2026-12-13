@@ -2831,6 +2831,9 @@ script.on_event(defines.events.on_tick, function(event)
     add_result("Inserter neighborhood and pending deliveries survive lifecycle changes", tracking.ok,
       "Cached arms follow rotation, teleportation, replacement and capacity changes. In-flight deliveries are indexed, migrated and cleared.",
       {}, tracking)
+    local wallet = remote_call("test_wallet_api")
+    add_result("Other mods can use team gold when the host enables wallet writes", wallet.ok,
+      "The public calls update valid team wallets and count only completed trades.", {}, wallet)
     write_report()
   end
 end)

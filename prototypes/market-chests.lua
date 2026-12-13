@@ -21,3 +21,18 @@ end
 
 add_chest("trade-sell-chest", {r = 0.45, g = 0.75, b = 1}, true)
 add_chest("trade-sink-chest", {r = 1, g = 0.67, b = 0.28}, false)
+
+-- The release archive excludes tests. Keep legacy fixtures out of normal games.
+local testing = pcall(require, "tests.legacy_prototypes")
+for _, name in ipairs({"trade-box", "trade-sell-chest"}) do
+  if testing then
+    data.raw.recipe[name].enabled = false
+    data.raw.recipe[name].hidden = true
+    data.raw.item[name].hidden = true
+    data.raw.container[name].hidden = true
+  else
+    data.raw.recipe[name] = nil
+    data.raw.item[name] = nil
+    data.raw.container[name] = nil
+  end
+end

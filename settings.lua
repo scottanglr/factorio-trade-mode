@@ -15,5 +15,12 @@ data:extend({
     default_value = true,
     order = "a",
   },
+  {
+    type = "bool-setting",
+    name = "trade-mode-enable-wallet-writes",
+    setting_type = "runtime-global",
+    default_value = false,
+    order = "c",
+  },
 })
 

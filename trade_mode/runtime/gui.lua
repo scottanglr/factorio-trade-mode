@@ -263,7 +263,7 @@ local function destroy_legacy_mod_button(player)
 end
 
 local function main_tab_count(player)
-  return 3
+  return 5
 end
 
 local function set_main_shortcut_toggled(player, toggled)
@@ -1126,30 +1126,15 @@ local function filtered_orders(filter_text)
   return list
 end
 
-local function refresh_market_summary(player, summary_content, market_orders)
+local function refresh_market_summary(player, summary_content, wanted, offers)
   clear_children(summary_content)
-
-  local active_count = 0
-  local paused_count = 0
-  local buyers = {}
-  for _, order in ipairs(market_orders) do
-    if order.status == "active" then
-      active_count = active_count + 1
-    elseif order.status == "paused" then
-      paused_count = paused_count + 1
-    end
-    buyers[order.buyer_id] = true
+  local buyers, count = {}, 0
+  for _, row in ipairs(wanted) do
+    if not buyers[row.team] then count = count + 1 buyers[row.team] = true end
   end
-
-  local buyer_count = 0
-  for _ in pairs(buyers) do
-    buyer_count = buyer_count + 1
-  end
-
-  add_detail_row(summary_content, localised("matching-orders"), tostring(#market_orders))
-  add_detail_row(summary_content, localised("active-orders"), tostring(active_count))
-  add_detail_row(summary_content, localised("paused-orders"), tostring(paused_count))
-  add_detail_row(summary_content, localised("buyers"), tostring(buyer_count))
+  add_detail_row(summary_content, "For sale", tostring(#offers))
+  add_detail_row(summary_content, "Wanted", tostring(#wanted))
+  add_detail_row(summary_content, localised("buyers"), tostring(count))
 
   local force_name = player_force_name(player)
   local snapshot = economy.snapshot()
@@ -1193,19 +1178,30 @@ local function refresh_market_tab(player)
   if not scroll or not summary then return end
   local ui = ui_state(player.index)
   local filter = string.lower(ui.market_filter or ""):match("^%s*(.-)%s*$"):gsub("%s+", "-")
-  local market_orders = filtered_orders(filter)
   local offers = shop_gui.offers(filter, player)
   local buy = main_element(player, "trade_market_buy")
   local supply = main_element(player, "trade_market_supply")
   if not ui.market_side then ui.market_side = #offers > 0 and "buy" or "supply" end
   local buying = ui.market_side == "buy"
   buy.caption = localised("browse-goods", #offers)
-  supply.caption = localised("supply-orders", #market_orders)
+  local wanted = {}
+  for _, force in pairs(game.forces) do
+    for item, limit in pairs(shops.book(force).buy) do
+      if prototypes.item[item] and item:find(filter, 1, true) then
+        wanted[#wanted+1] = {team=force.name, item=item, limit=limit}
+      end
+    end
+  end
+  table.sort(wanted, function(a,b)
+    if a.item == b.item then return a.limit > b.limit end
+    return a.item < b.item
+  end)
+  supply.caption = "Wanted (" .. #wanted .. ")"
   buy.toggled, supply.toggled = buying, not buying
   local overview = main_element(player, "trade_market_overview")
   overview.toggled = ui.show_market_summary == true
   summary.parent.parent.visible = overview.toggled
-  if overview.toggled then refresh_market_summary(player, summary, market_orders) end
+  if overview.toggled then refresh_market_summary(player, summary, wanted, offers) end
   if buying then
     local keys = {tostring(player.force.index)}
     for _, offer in ipairs(offers) do
@@ -1220,46 +1216,17 @@ local function refresh_market_tab(player)
     if #offers > 0 or #scroll.children == 0 then shop_gui.market(scroll, offers, player) end
     return
   end
-  local ids = {}
-  for _, order in ipairs(market_orders) do ids[#ids + 1] = order.id end
-  local key = table.concat(ids, "|")
-  if scroll.tags.orders ~= key then
-    scroll.clear()
-    scroll.tags = {orders = key}
-    if #market_orders == 0 then
-      scroll.add({type = "label", caption = localised("no-buy-orders-match")})
-      return
-    end
-    local grid = scroll.add({type = "table", name = constants.gui.market_orders_table, column_count = 7})
-    grid.style.horizontal_spacing = 16
-    grid.style.horizontally_stretchable = true
-    grid.draw_horizontal_line_after_headers = true
-    for _, title in ipairs({"item", "unit-price", "rrp-short", "buyer", "box", "status", "funded-units"}) do
-      grid.add({type = "label", style = "bold_label", caption = localised(title)})
-    end
-  end
-  local grid = scroll[constants.gui.market_orders_table]
-  for _, order in ipairs(market_orders) do
-    local id = tostring(order.id)
-    local function cell(column, caption, style)
-      local name = column .. id
-      local element = grid[name] or grid.add({type = "label", name = name, style = style})
-      element.caption = caption
-      return element
-    end
-    cell("item", item_caption(order.item_name))
-    cell("price", format.localised_money(order.unit_price), "bold_label")
-    local rrp = suggested_prices[order.item_name]
-    cell("rrp", rrp and format.localised_money(rrp) or "—")
-    cell("buyer", runtime_state.player_name(order.buyer_id))
-    local location = grid["box" .. id] or grid.add({type = "flow", name = "box" .. id})
-    local box = runtime_state.runtime().trade_boxes[order.box_id]
-    if box and box.entity.valid then shop_gui.location(location, box.entity, player) end
-    cell("status", localised_status(order.status))
-    local wallet = runtime_state.order_wallet_id(order) or order.buyer_id
-    local units = math.floor(ledger.get_balance(root().ledger, wallet) / order.unit_price)
-    cell("units", tostring(order.status == "active" and units or 0)).tooltip =
-      localised("funded-help", format.localised_tick_age(game.tick, order.last_trade_tick))
+  local key = helpers.table_to_json(wanted)
+  if scroll.tags.wanted == key then return end
+  scroll.clear()
+  scroll.tags = {wanted=key}
+  local grid = scroll.add{type="table",column_count=3}
+  grid.style.horizontal_spacing = 24
+  for _, title in ipairs({"Item","Buyer","Maximum per item"}) do grid.add{type="label",style="bold_label",caption=title} end
+  for _, row in ipairs(wanted) do
+    grid.add{type="label",caption={"","[item="..row.item.."] ",prototypes.item[row.item].localised_name}}
+    grid.add{type="label",caption=row.team}
+    grid.add{type="label",caption=row.limit.." gold"}
   end
 end
 
@@ -1720,6 +1687,28 @@ function gui.open_main(player)
   build_contracts_tab(player, contracts_content)
 
   add_main_tab_scroller(tabs, localised("economy"), constants.gui.economy_tab)
+  for _, side in ipairs({"buy", "sell"}) do
+    local pane = add_main_tab_scroller(tabs, side == "buy" and "Buy For" or "Sell For", "prices_" .. side)
+    pane.add{type="label", caption=side == "buy" and "Maximum automatic purchase price for your team" or "Asking price across all team shops"}
+    local form = pane.add{type="flow"}
+    form.add{type="choose-elem-button", name="resource", elem_type="item"}
+    form.add{type="textfield", name="amount", numeric=true, allow_negative=false, allow_decimal=false}
+    for _, action in ipairs({"Use RRP", "Save"}) do
+      form.add{type="button", caption=action, tags={price_side=side, price_action=action}}
+    end
+    local grid = pane.add{type="table", column_count=4}
+    local list = shops.book(player.force)[side]
+    local names = {}
+    for item in pairs(list) do if prototypes.item[item] then names[#names+1] = item end end
+    table.sort(names)
+    for _, item in ipairs(names) do
+      grid.add{type="label", caption={"", "[item=" .. item .. "] ", prototypes.item[item].localised_name}}
+      grid.add{type="label", caption=list[item] .. " gold"}
+      for _, action in ipairs({"Edit", "Remove"}) do
+        grid.add{type="button", caption=action, tags={price_side=side, price_action=action, resource=item}}
+      end
+    end
+  end
 
   local footer = frame.add({type = "frame", style = "subheader_frame"})
   footer.style.horizontally_stretchable = true
@@ -1946,6 +1935,33 @@ function gui.handle_click(event)
       ui.hidden_teams[tags.graph_team] = not ui.hidden_teams[tags.graph_team] or nil
     end
     refresh_economy_tab(player)
+    return
+  end
+  if tags.price_side then
+    local side, action = tags.price_side, tags.price_action
+    local book = shops.book(player.force)
+    local form = event.element.parent
+    if tags.resource then form = form.parent.children[2] end
+    local item = tags.resource or form.resource.elem_value
+    if not item then return end
+    if action == "Edit" then
+      form.resource.elem_value = item
+      form.amount.text = tostring(book[side][item] or "")
+    elseif action == "Use RRP" then
+      form.amount.text = tostring(suggested_prices[item] or "")
+    else
+      local amount = tonumber(form.amount.text)
+      if action == "Remove" then amount = nil
+      elseif not amount or amount < 1 or amount > 2147483647 or amount % 1 ~= 0 then
+        player.print("Enter a positive whole gold price.")
+        return
+      end
+      book[side][item] = amount
+      if side == "sell" then book.sellers[item] = amount and player.index or nil end
+      gui.close_main(player)
+      ui_state(player.index).selected_main_tab = side == "buy" and 4 or 5
+      gui.open_main(player)
+    end
     return
   end
   if tags.market_action == "back" then
@@ -2272,6 +2288,7 @@ function gui.handle_click(event)
 end
 
 function gui.handle_text_changed(event)
+  if event.element.name == "sink_quantity" then gui.refresh_context_panels(game.players[event.player_index]) return end
   local player = game.players[event.player_index]
   local shop = player.gui.screen.trade_shop
   if shop and (event.element == shop.quantity.amount or (shop.form and event.element == shop.form.price)) then
@@ -2353,6 +2370,22 @@ function gui.refresh_context_panels(player)
   shop_gui.refresh(player)
   local sink = player.gui.relative.trade_sink_info
   local opened = player.opened
+  local options = player.gui.relative.trade_options
+  local eligible = (type(opened) == "table" or type(opened) == "userdata") and opened.valid
+    and opened.object_name == "LuaEntity" and shops.container(opened) and opened.force == player.force
+  -- Cargo wagons open the container inventory. The train schedule has a
+  -- separate GUI. Replace stale train anchors when loading an existing save.
+  local inventory_gui = defines.relative_gui_type.container_gui
+  if options and (not eligible or options.tags.unit ~= opened.unit_number or options.anchor.gui ~= inventory_gui) then
+    options.destroy()
+    options = nil
+  end
+  if eligible and not options then
+    options = player.gui.relative.add{type="frame", name="trade_options", tags={unit=opened.unit_number},
+      anchor={gui=inventory_gui,
+        position=defines.relative_gui_position.right}}
+    options.add{type="checkbox", name="trade_enabled", state=false, caption="Allow other teams to purchase", tags={unit=opened.unit_number}}
+  end
   if (type(opened) == "table" or type(opened) == "userdata") and opened.valid
     and opened.object_name == "LuaEntity" and opened.name == shops.sink then
     local shop = shops.register(opened)
@@ -2360,22 +2393,44 @@ function gui.refresh_context_panels(player)
       anchor = {gui = defines.relative_gui_type.container_gui, position = defines.relative_gui_position.right, name = shops.sink}})
     local info = sink.info or sink.add({type = "label", name = "info"})
     local rate = shops.rate()
-    info.caption = localised("sink-info", math.floor(rate * 100), opened.force.name, shop.paid)
+    local wallet = runtime_state.wallet_id_for_force(opened.force.name)
+    local balance = wallet and ledger.get_balance(runtime_state.root().ledger, wallet) or 0
+    info.style.single_line = false
+    info.caption = localised("sink-info", string.format("%.2f", rate * 100), opened.force.name, shop.paid, balance)
     if not sink.preview then
       sink.add({type = "line", direction = "horizontal"})
       sink.add({type = "label", style = "bold_label", caption = localised("sink-preview")})
       sink.add({type = "choose-elem-button", name = "trade_sink_item", elem_type = "item"})
+      sink.add{type="label",caption="Quantity"}
+      sink.add{type="textfield",name="sink_quantity",text="1",numeric=true,allow_negative=false,allow_decimal=false,tooltip="Quantity to value"}
       sink.add({type = "label", name = "preview"})
     end
+    sink.preview.style.single_line = false
+    if not sink.history then
+      sink.add{type="line", direction="horizontal"}
+      sink.add{type="label", style="bold_label", caption="Recent deposits · estimated value"}
+      sink.add{type="label", name="history"}.style.single_line = false
+    end
+    sink.history.caption = shop.history and table.concat(shop.history, "\n") or "—"
+    local unsupported = {}
+    for _, stack in pairs(shops.inventory(opened).get_contents()) do
+      if not suggested_prices[stack.name] then unsupported[#unsupported+1]="[item="..stack.name.."] × "..stack.count end
+    end
+    local retained = sink.retained or sink.add{type="label",name="retained"}
+    retained.visible = #unsupported > 0
+    retained.caption = "No RRP · kept in chest\n"..table.concat(unsupported,"  ")
+    retained.style.single_line = false
+    retained.style.maximal_width = 310
     local item = sink.trade_sink_item.elem_value
     local rrp = suggested_prices[item]
     if rate == 0 then
       sink.preview.caption = localised("sink-paused")
     elseif rrp then
       local stack = prototypes.item[item].stack_size
-      local each = shops.whole_gold(rrp * rate)
-      local full_stack = shops.whole_gold(rrp * stack * rate)
-      sink.preview.caption = localised("sink-quote", rrp, each, stack, full_stack)
+      local each = string.format("%.2f", rrp * rate)
+      local full_stack = string.format("%.2f", rrp * stack * rate)
+      local quantity = tonumber(sink.sink_quantity.text) or 0
+      sink.preview.caption = {"",localised("sink-quote", rrp, each, stack, full_stack),string.format("\n%d items     %.2f gold", math.min(quantity,2147483647), math.min(quantity,2147483647)*rrp*rate)}
     else
       sink.preview.caption = localised(item and "sink-unknown" or "sink-choose")
     end

@@ -15,6 +15,7 @@ const excludedNames = new Set([
   ".github",
   ".npm-cache",
   "dist",
+  "test-results",
   "factorio-game",
   "installer",
   "node_modules",
